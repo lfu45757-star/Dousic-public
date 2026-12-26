@@ -63,6 +63,19 @@ test('drains a retained 1,200-track document without dropping the last 200 or tr
   assert.equal(selected(), 1001);
 });
 
+test('playback can relocate the same id from a stale tail after a virtual list changes', () => {
+  const { read, scope, prepend, selected } = fixture(100, true);
+  scope.scrollTop = scope.scrollHeight - scope.clientHeight;
+  const target = { playback: { id: '101' }, highlight: true };
+  assert.equal(read({ ...target, advance: true }).status, 'play-search');
+  assert.equal(selected(), undefined);
+  prepend(101);
+  assert.equal(read({ ...target, rewind: true }).moved, true);
+  assert.equal(scope.scrollTop, 0);
+  assert.equal(read({ ...target, advance: true }).status, 'play-located');
+  assert.equal(selected(), 101);
+});
+
 test('a new run rewinds a virtual list and includes the new first row', () => {
   const { read, prepend, scope } = fixture(100, true);
   assert.equal(collect(read, 'one').size, 100);

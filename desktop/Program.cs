@@ -144,7 +144,7 @@ internal sealed partial class LibraryWindow : Window
                 // WPF cannot change Visibility until the cancelled close has unwound.
                 _ = Dispatcher.BeginInvoke(() =>
                 {
-                    if (!quitting && !exitRequested) { Hide(); Metrics.Write("tray hidden"); }
+                    if (!quitting && !exitRequested) HideToTray();
                 });
                 return;
             }
@@ -177,6 +177,7 @@ internal sealed partial class LibraryWindow : Window
             {
                 if (!IsLibrary(e.Source)) return;
                 var message = e.WebMessageAsJson;
+                if (ReadTrayControls(message)) return;
                 if (message.StartsWith("\"library-counts:", StringComparison.Ordinal) &&
                     Regex.IsMatch(message, "^\\x22library-counts:[0-9,]{3,40}\\x22$"))
                 {
@@ -584,8 +585,12 @@ internal sealed partial class LibraryWindow : Window
                     """, "A previous song's delayed pause message changed the new song's controls.");
                 await SmokeTransportAsync(core, "player-prev", "样本歌曲二");
                 await SmokeTransportAsync(core, "player-next", "@甲创作的原声");
+                // Simulate a stale virtual list after the current song starts.
+                // The same queue entry must recover while the window stays hidden.
+                if (!await pane.StaleFixtureAsync()) throw new InvalidOperationException("Missing fixture card.");
                 await SmokeNextAsync(core, "sequential", "样本歌曲二", "second");
-                if (instance != await pane.ReadFixtureInstanceAsync()) throw new InvalidOperationException("Sequential playback reloaded the page.");
+                if (instance == await pane.ReadFixtureInstanceAsync()) throw new InvalidOperationException("Stale collection was not refreshed.");
+                instance = await pane.ReadFixtureInstanceAsync();
                 await SmokeNextAsync(core, "repeat", "样本歌曲二", "second");
                 if (instance != await pane.ReadFixtureInstanceAsync()) throw new InvalidOperationException("Repeat unnecessarily reloaded the page.");
                 if (douyin.IsPageShown) throw new InvalidOperationException("Inline playback left the music library.");
@@ -596,10 +601,11 @@ internal sealed partial class LibraryWindow : Window
         throw new InvalidOperationException($"The linkless card could not be played while remaining in the library: {lastPlayer}");
     }
 
-    private async Task SmokeTransportAsync(CoreWebView2 core, string button, string title)
+    private async Task SmokeTransportAsync(CoreWebView2 core, string button, string title, System.Windows.Forms.ContextMenuStrip? menu = null)
     {
         var old = lastPlayer.RequestId;
-        await core.ExecuteScriptAsync("document.getElementById(" + JsonSerializer.Serialize(button) + ").click()");
+        if (menu != null) menu.Items[button]!.PerformClick();
+        else await core.ExecuteScriptAsync("document.getElementById(" + JsonSerializer.Serialize(button) + ").click()");
         await WaitPlaybackCheckAsync(core, "document.querySelector('#player-track').textContent === " + JsonSerializer.Serialize(title),
             $"Transport button {button} selected the wrong shuffle history entry.",
             () => lastPlayer.RequestId != old && lastPlayer.Phase == "playing", polls: 85);
@@ -712,7 +718,16 @@ internal sealed partial class LibraryWindow : Window
             if (mode == "sequential")
             {
                 if (IsVisible) throw new InvalidOperationException("Background playback reopened the window.");
-                tray!.ContextMenuStrip!.Items["restore"]!.PerformClick();
+                var menu = tray!.ContextMenuStrip!;
+                menu.Items["toggle"]!.PerformClick();
+                await WaitPlayerAsync(core, "已暂停");
+                menu.Items["toggle"]!.PerformClick();
+                await WaitPlayerAsync(core, "正在播放");
+                await SmokeTransportAsync(core, "prev", "@甲创作的原声", menu);
+                await SmokeTransportAsync(core, "next", "样本歌曲二", menu);
+                if (IsVisible) throw new InvalidOperationException("Tray controls unexpectedly restored the window.");
+                Metrics.Write("tray controls passed");
+                menu.Items["restore"]!.PerformClick();
                 if (!IsVisible) throw new InvalidOperationException("Tray restore failed.");
             }
         }
@@ -1060,6 +1075,9 @@ internal sealed class DouyinPane : ContentControl, IDisposable
     internal Task<string> ReadFixtureInstanceAsync() => smokeFixture && browser.CoreWebView2 is { } core
         ? core.ExecuteScriptAsync("window.fixtureInstance") : Task.FromResult("");
 
+    internal async Task<bool> StaleFixtureAsync() => smokeFixture && browser.CoreWebView2 is { } core &&
+        await core.ExecuteScriptAsync("!!(document.querySelector('#second-card .details div').textContent = '过期卡片')") == "true";
+
     internal async Task<bool> DelayFixturePlaybackAsync() => smokeFixture && browser.CoreWebView2 is { } core &&
         await core.ExecuteScriptAsync("window.fixtureDelay = 12000; true") == "true";
 
@@ -1337,6 +1355,23 @@ internal sealed class DouyinPane : ContentControl, IDisposable
         {
             for (var wait = 0; wait < 16 && browser.CoreWebView2 is null; wait++) await Task.Delay(400, token);
             if (browser.CoreWebView2 is not { } core) throw new InvalidOperationException("Player view is not ready.");
+            // Reuse a healthy page for nearby songs. A recycled/empty list may
+            // outlive the old player. Retry the SAME request once from a fresh
+            // collection, without consuming another queue entry or timer budget.
+            bool RetryLookup(string reason)
+            {
+                if (reloaded || closed || playbackSearch != job || IsPageShown || token.IsCancellationRequested)
+                    return false;
+                reloaded = true;
+                openedFavorites = primed = rewound = highlighted = relocated = searchingFromCurrent = false;
+                consecutiveBlank = idleRounds = musicAttempts = 0;
+                Metrics.Write("lookup-retry " + reason);
+                ReportPlayer(new("opening", track.Title, "正在重新载入收藏列表并定位歌曲…", Duration: track.DurationSeconds));
+                refreshPending = true;
+                core.Navigate(favorites);
+                return true;
+            }
+
             // Repeat also reuses the page, but only after the old media is safely retired.
             if (IsProfilePage(core.Source) && previous is not null)
             {
@@ -1347,7 +1382,14 @@ internal sealed class DouyinPane : ContentControl, IDisposable
                 }
                 catch (TimeoutException) { }
             }
-            if (!IsProfilePage(core.Source) || (previous is not null && !searchingFromCurrent)) core.Navigate(favorites);
+            token.ThrowIfCancellationRequested();
+            if (!IsProfilePage(core.Source) || (previous is not null && !searchingFromCurrent))
+            {
+                refreshPending = true;
+                core.Navigate(favorites);
+            }
+            var reuseClock = Stopwatch.StartNew();
+            var checkedStart = false;
             rewound = searchingFromCurrent;
             var delay = searchingFromCurrent ? 0 : 250;
             while (!closed)
@@ -1369,6 +1411,8 @@ internal sealed class DouyinPane : ContentControl, IDisposable
                 var result = doc.RootElement;
                 if (result.ValueKind != JsonValueKind.Object) continue;
                 var state = ReadText(result, "status");
+                if (state is "opening-favorites" or "play-located" or "play-control" or "priming" or "opening")
+                    Metrics.Write("lookup " + state);
                 if (state == "opening-favorites") { openedFavorites = true; continue; }
                 if (state == "opening") { musicAttempts++; delay = 1_250; consecutiveBlank = 0; continue; }
                 if (state == "priming") { primed = true; continue; }
@@ -1379,10 +1423,11 @@ internal sealed class DouyinPane : ContentControl, IDisposable
                     ReportPlayer(new("failed", track.Title, "登录或验证已失效。请先点「登录抖音」，完成后再播放。"));
                     return;
                 }
-                if (state == "play-located") { highlighted = true; delay = 120; continue; }
+                if (state == "play-located") { highlighted = true; idleRounds = 0; delay = 120; continue; }
                 if (state == "play-manual")
                 {
                     if (!relocated) { relocated = true; highlighted = false; delay = 220; continue; }
+                    if (RetryLookup("control")) continue;
                     ReportPlayer(new("failed", track.Title, "找到了歌曲，但网页没有可识别的播放控件，未开启播放。"));
                     return;
                 }
@@ -1404,7 +1449,12 @@ internal sealed class DouyinPane : ContentControl, IDisposable
                     token.ThrowIfCancellationRequested();
                     return;
                 }
-                if (state == "empty") { ReportPlayer(new("failed", track.Title, "在线收藏列表为空，找不到该歌曲。")); return; }
+                if (state == "empty")
+                {
+                    if (++consecutiveBlank < 3 || RetryLookup("empty")) continue;
+                    ReportPlayer(new("failed", track.Title, "在线收藏列表为空，找不到该歌曲。"));
+                    return;
+                }
                 if (state == "play-search")
                 {
                     consecutiveBlank = 0;
@@ -1413,26 +1463,24 @@ internal sealed class DouyinPane : ContentControl, IDisposable
                     highlighted = false;
                     idleRounds = moved ? 0 : idleRounds + 1;
                     if (moved) delay = 170;
-                    if (searchingFromCurrent && idleRounds >= 2)
+                    // Virtual lists may hide earlier rows. Check the beginning
+                    // before deciding the document is stale (shuffle / previous).
+                    if (searchingFromCurrent && !checkedStart && (idleRounds >= 2 || reuseClock.ElapsedMilliseconds > 1600))
                     {
-                        searchingFromCurrent = false;
+                        checkedStart = true;
                         rewound = false;
                         idleRounds = 0;
+                        delay = 100;
+                        continue;
                     }
-                    else if (idleRounds >= 5) break;
+                    if (searchingFromCurrent && checkedStart && (idleRounds >= 2 || reuseClock.ElapsedMilliseconds > 3200)
+                        && RetryLookup("stale")) continue;
+                    if (idleRounds >= 5 && !RetryLookup("miss")) break;
                 }
                 if (state is "no-tab" or "not-favorites" or "unreadable" or "no-links")
                 {
-                    if (++consecutiveBlank >= 5 && !reloaded)
-                    {
-                        reloaded = true;
-                        consecutiveBlank = 0;
-                        musicAttempts = 0;
-                        openedFavorites = primed = rewound = highlighted = relocated = searchingFromCurrent = false;
-                        core.Navigate(favorites);
-                        ReportPlayer(new("opening", track.Title, "收藏列表暂时空白，正在重新打开并定位歌曲…", Duration: track.DurationSeconds));
-                    }
-                    else ReportPlayer(new("opening", track.Title, "正在等待抖音收藏列表载入后定位歌曲…", Duration: track.DurationSeconds));
+                    if (++consecutiveBlank >= (searchingFromCurrent ? 2 : 5) && RetryLookup("blank")) continue;
+                    ReportPlayer(new("opening", track.Title, "正在等待抖音收藏列表载入后定位歌曲…", Duration: track.DurationSeconds));
                 }
             }
             if (!closed && playbackSearch == job) ReportPlayer(new("failed", track.Title, "在当前抖音收藏列表未找到该歌曲，可重新同步后再试。"));

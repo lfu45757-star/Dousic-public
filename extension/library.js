@@ -169,13 +169,20 @@ function renderTimeline() {
   $('#player-time').textContent = timeText;
 }
 
+let lastTrayControls = '';
+function publishTrayControls(state) {
+  if (!desktop || state === lastTrayControls) return;
+  lastTrayControls = state;
+  desktop.postMessage('tray-controls:' + state);
+}
+
 function renderPlayer() {
   const player = $('#inline-player');
   const show = Boolean(desktop && playingState.phase !== 'idle');
   player.hidden = !show;
   document.body.dataset.player = show ? 'on' : '';
   updatePlayingCards();
-  if (!show) return;
+  if (!show) { publishTrayControls('000'); return; }
   $('#player-track').textContent = playingState.title || '收藏音乐';
   $('#player-track').title = playingState.title || '';
   const notice = seekNoticeUntil > Date.now() && ['playing', 'paused'].includes(playingState.phase)
@@ -195,6 +202,8 @@ function renderPlayer() {
   $('#player-prev').disabled = !ready || !playQueue.peekPrevious(activeTrack.id, playMode);
   $('#player-next').disabled = !ready || !playQueue.peekNext(activeTrack.id, playMode, true);
   $('#player-locate').disabled = !activeTrack;
+  publishTrayControls(String(Number(!$('#player-prev').disabled)) +
+    (!ready || button.disabled ? '0' : resume ? '2' : '1') + Number(!$('#player-next').disabled));
 }
 
 function playbackMessage(type, item, requestId, automatic = false) {
@@ -633,6 +642,14 @@ if (desktop) {
   $('#sync-show').addEventListener('click', () => desktop.postMessage('show-douyin-music'));
   $('#sync-stop').addEventListener('click', () => desktop.postMessage('stop-douyin-music'));
   desktop.addEventListener('message', async ({ data }) => {
+    if (data?.type === 'dousic-transport') {
+      if (activeTrack && data.requestId === activeRequest && !activity.has(sync.phase) &&
+          ['prev', 'toggle', 'next'].includes(data.command)) {
+        const control = $('#player-' + data.command);
+        if (!control.disabled) control.click();
+      }
+      return;
+    }
     if (data?.type === 'dousic-player-state') {
       if (!activeRequest || data.requestId !== activeRequest) return;
       if (data.phase !== 'idle' && data.trackId !== activeTrack?.id) return;

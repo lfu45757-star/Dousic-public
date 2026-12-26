@@ -10,7 +10,7 @@
     <AssemblyName>Dousic</AssemblyName>
     <Product>Dousic · 抖音收藏库</Product>
     <Description>在本机读取和整理抖音收藏</Description>
-    <Version>0.3.14</Version>
+    <Version>0.3.15</Version>
     <ApplicationIcon>Dousic.ico</ApplicationIcon>
     <PublishSingleFile Condition="'$(Configuration)'=='Release'">true</PublishSingleFile>
     <SelfContained Condition="'$(Configuration)'=='Release'">true</SelfContained>
