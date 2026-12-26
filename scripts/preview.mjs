@@ -5,9 +5,10 @@ const port = Number(process.env.PORT || 4173);
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('PORT must be between 1 and 65535.');
 const allowed = new Map([
   ['index.html', 'text/html'], ['styles.css', 'text/css'], ['library.js', 'text/javascript'],
-  ['library-model.js', 'text/javascript'], ['storage.js', 'text/javascript']
+  ['library-model.js', 'text/javascript'], ['storage.js', 'text/javascript'],
+  ['music-queue.js', 'text/javascript'], ['music-viewport.js', 'text/javascript'], ['icons/128.png', 'image/png']
 ]);
-const csp = "default-src 'none'; script-src 'self'; style-src 'self'; img-src https:; connect-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
+const csp = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' https:; connect-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
 const server = createServer(async (request, response) => {
   response.setHeader('X-Content-Type-Options', 'nosniff');
   response.setHeader('Referrer-Policy', 'no-referrer');
@@ -19,7 +20,7 @@ const server = createServer(async (request, response) => {
   if (!allowed.has(file)) { response.writeHead(404).end('Not found'); return; }
   try {
     const body = await readFile(new URL(`../extension/${file}`, import.meta.url));
-    response.writeHead(200, { 'Content-Type': `${allowed.get(file)}; charset=utf-8`, 'Cache-Control': 'no-store' });
+    response.writeHead(200, { 'Content-Type': file.endsWith('.png') ? 'image/png' : `${allowed.get(file)}; charset=utf-8`, 'Cache-Control': 'no-store' });
     response.end(request.method === 'HEAD' ? undefined : body);
   } catch {
     response.writeHead(500).end('Preview file unavailable');

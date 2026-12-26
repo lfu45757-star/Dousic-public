@@ -21,7 +21,7 @@ button:disabled { cursor: default; opacity: .5; }
 .sidebar { background: #171817; border-right: 1px solid var(--line); display: flex; flex-direction: column; padding: 29px 18px 21px; gap: 48px; }
 .brand { display: flex; align-items: center; gap: 10px; color: #fbf8f0; font-size: 22px; font-weight: 740; letter-spacing: -.055em; }
 .sidebar .brand { margin-left: 8px; align-self: flex-start; }
-.brand-mark { display: grid; width: 33px; height: 33px; place-items: center; border-radius: 9px; color: #241e1a; background: var(--accent); font-size: 21px; }
+.brand-mark { width: 33px; height: 33px; flex: none; background: url('icons/128.png') center / contain no-repeat; }
 .eyebrow { color: #a9a99f; font-size: 10px; font-weight: 750; letter-spacing: .2em; text-transform: uppercase; overflow-wrap: anywhere; }
 .side-main .eyebrow { margin-left: 10px; }
 .sources { display: grid; gap: 5px; }
