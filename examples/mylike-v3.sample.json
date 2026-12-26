@@ -1,0 +1,16 @@
+{
+  "format": "mylike.library",
+  "version": 3,
+  "exportedAt": "2026-01-15T10:00:00.000Z",
+  "source": { "kind": "douyin.favorites", "label": "Fictional example" },
+  "order": "desktop-favorites",
+  "items": [
+    { "id": "7000000000000000001", "title": "Quiet vinyl session", "author": "Studio Common", "publishedAt": "2025-12-14T12:00:00.000Z", "kind": "video" },
+    { "id": "7000000000000000002", "title": "Blue-hour gallery", "author": "Frames by Lin", "publishedAt": null, "kind": "gallery" },
+    { "id": "7000000000000000003", "title": "Morning groove", "author": "Loop Theory", "publishedAt": "2026-01-04T12:00:00.000Z", "kind": "live-gallery" }
+  ],
+  "folders": [
+    { "id": "music", "title": "Music inspiration", "workIds": ["7000000000000000001", "7000000000000000003"] },
+    { "id": "visuals", "title": "Visual references", "workIds": ["7000000000000000002", "7000000000000000003"] }
+  ]
+}

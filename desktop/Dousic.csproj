@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <AssemblyName>Dousic</AssemblyName>
+    <Product>Dousic · 抖音收藏库</Product>
+    <Description>在本机读取和整理抖音收藏</Description>
+    <Version>0.3.13</Version>
+    <ApplicationIcon>Dousic.ico</ApplicationIcon>
+    <PublishSingleFile Condition="'$(Configuration)'=='Release'">true</PublishSingleFile>
+    <SelfContained Condition="'$(Configuration)'=='Release'">true</SelfContained>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <PublishDocumentationFiles>false</PublishDocumentationFiles>
+    <DebugType Condition="'$(Configuration)'=='Release'">none</DebugType>
+    <DebugSymbols Condition="'$(Configuration)'=='Release'">false</DebugSymbols>
+    <PathMap Condition="'$(Configuration)'=='Release'">$(MSBuildProjectDirectory)=/_/Dousic/desktop</PathMap>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" GeneratePathProperty="true" />
+    <EmbeddedResource Include="../extension/index.html;../extension/styles.css;../extension/library.js;../extension/library-model.js;../extension/music-queue.js;../extension/music-viewport.js;../extension/storage.js;../extension/douyin-page.js;../extension/music-page.js" LogicalName="Dousic.Web.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../extension/inline-playback.js" LogicalName="Dousic.Web.inline-playback.js" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,106 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createMusicReader } from '../extension/music-page.js';
+
+const location = { href: 'https://www.douyin.com/user/self' };
+
+function fixture(count, virtual = false) {
+  let selected;
+  const element = {
+    getClientRects: () => [{}], closest: () => null, querySelector: () => null,
+    querySelectorAll: () => [], matches: () => false, contains: () => true
+  };
+  function row(id) {
+    return {
+      ...element, style: { setProperty() {} }, setAttribute() {},
+      getAttribute: key => key === 'data-music-id' ? String(id) : key === 'title' ? 'Title ' + id : null,
+      scrollIntoView() { selected = id; }
+    };
+  }
+  const rows = Array.from({ length: count }, (_, i) => row(i + 1));
+  const scope = {
+    ...element, scrollTop: 0, clientHeight: 600,
+    get scrollHeight() { return rows.length * 60; },
+    querySelectorAll(key) {
+      if (key !== '[data-music-id]') return [];
+      return virtual ? rows.slice(Math.floor(this.scrollTop / 60), Math.ceil((this.scrollTop + 600) / 60)) : rows;
+    }
+  };
+  const page = {
+    scrollingElement: scope, defaultView: { getComputedStyle: () => ({}) },
+    querySelectorAll: key => key.startsWith('[data-e2e="favorite-music-list"]') ? [scope] : [],
+    createTreeWalker: () => ({ nextNode: () => null })
+  };
+  return { read: createMusicReader(page, location), selected: () => selected, scope, prepend: id => rows.unshift(row(id)) };
+}
+
+function collect(read, runId) {
+  let ready = false;
+  const ids = new Set();
+  for (let i = 0; i < 600; i++) {
+    const step = read({ runId, advance: ready, rewind: !ready });
+    if (step.status === 'rewound') continue;
+    assert.equal(step.status, 'ready');
+    assert.ok(step.items.length <= 256);
+    if (step.more) assert.equal(step.moved, false);
+    for (const row of step.items) {
+      assert.ok(!ids.has(row.id));
+      ids.add(row.id);
+    }
+    if (ready && !step.moved && !step.more) return ids;
+    ready = true;
+  }
+  assert.fail('reader did not finish');
+}
+
+test('drains a retained 1,200-track document without dropping the last 200 or truncating playback lookup', () => {
+  const { read, selected, scope } = fixture(1200);
+  const ids = collect(read, 'one');
+  assert.equal(ids.size, 1200);
+  assert.ok(ids.has('1200'));
+  assert.equal(scope.scrollTop, scope.scrollHeight - scope.clientHeight);
+  assert.equal(read({ playback: { id: '1001' }, highlight: true }).status, 'play-located');
+  assert.equal(selected(), 1001);
+});
+
+test('a new run rewinds a virtual list and includes the new first row', () => {
+  const { read, prepend, scope } = fixture(100, true);
+  assert.equal(collect(read, 'one').size, 100);
+  assert.ok(scope.scrollTop > 0);
+  prepend(101);
+  const second = collect(read, 'two');
+  assert.equal(second.size, 101);
+  assert.equal(second.values().next().value, '101');
+});
+
+test('a reused document resets its sent set even without a scroll bar', () => {
+  const { read } = fixture(3);
+  assert.equal(collect(read, 'a').size, 3);
+  assert.equal(collect(read, 'b').size, 3);
+});
+
+test('retries the exact Favorites music tab after hydration but never through a verification prompt', () => {
+  let clicks = 0;
+  let verification = false;
+  const tab = {
+    id: 'semiTabmusic', innerText: '音乐', getAttribute: () => null,
+    getClientRects: () => [{}], closest: () => null,
+    matches: query => query.startsWith('[role="tab"]'),
+    click: () => { clicks++; }
+  };
+  const page = {
+    defaultView: { getComputedStyle: () => ({}) },
+    querySelectorAll: query => query.startsWith('[role="tab"]') ? [tab] :
+      query.startsWith('[role="dialog"]') && verification ? [{...tab, innerText: '安全验证'}] : [],
+    getElementById: () => null,
+    createTreeWalker: () => ({ nextNode: () => null })
+  };
+  const read = createMusicReader(page, { href: location.href + '?showTab=favorite_collection' });
+  const options = { runId: 'retry', allowOpen: true };
+  assert.equal(read(options).status, 'opening');
+  assert.equal(read(options).status, 'opening');
+  assert.equal(read({ ...options, allowOpen: false }).status, 'no-tab');
+  verification = true;
+  assert.equal(read(options).status, 'verification');
+  assert.equal(clicks, 2);
+});

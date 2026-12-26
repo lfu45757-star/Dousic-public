@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src https:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Dousic · 抖音收藏库</title>
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="library.js"></script>
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar">
+      <a class="brand" href="index.html"><span class="brand-mark" aria-hidden="true">◈</span>Dousic</a>
+      <div class="side-main">
+        <p class="eyebrow">收藏来源</p>
+        <nav aria-label="收藏来源" class="sources">
+          <button type="button" data-source="music" hidden><span aria-hidden="true">♫</span> 收藏音乐</button>
+          <button type="button" data-source="browser"><span aria-hidden="true">⊞</span> <span id="browser-label">网页收藏</span></button>
+        </nav>
+      </div>
+      <div class="privacy"><span class="dot" aria-hidden="true"></span> 仅存储在本机</div>
+    </aside>
+    <main>
+      <header class="topbar">
+        <div class="breadcrumb">工作台 <span aria-hidden="true">/</span> <strong>收藏库</strong></div>
+        <div class="desktop-actions" id="desktop-actions" hidden>
+          <span class="auth-badge" id="desktop-login-state" role="status">登录状态未核验</span>
+          <button class="button" type="button" id="desktop-login">登录抖音</button>
+          <button class="button primary" type="button" id="desktop-douyin">同步收藏音乐</button>
+        </div>
+      </header>
+      <p id="feedback" role="status" aria-live="polite" class="feedback"></p>
+      <section class="hero" aria-labelledby="heading">
+        <div class="hero-art" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+        <div class="eyebrow hero-tag">抖音收藏库</div>
+        <h1 id="heading"><span id="heading-text">我的收藏</span><span class="heading-dot" aria-hidden="true">.</span></h1>
+        <p id="description"></p>
+        <div class="metrics"><span id="item-count"></span><span id="folder-count"></span></div>
+      </section>
+      <section class="collection" aria-labelledby="collection-title">
+        <div class="section-top">
+          <div><p class="eyebrow" id="source-label"></p><h2 id="collection-title">收藏作品</h2></div>
+          <button type="button" class="button subtle" id="clear" hidden>清空本地收藏</button>
+        </div>
+        <section id="sync-progress" class="sync-panel" aria-labelledby="sync-title" hidden>
+          <div class="sync-head">
+            <h3 id="sync-title">同步进度 <span id="sync-state" class="sync-badge"></span></h3>
+            <div class="sync-actions">
+              <button type="button" class="button" id="sync-show">查看抖音页面</button>
+              <button type="button" class="button subtle" id="sync-stop">停止同步</button>
+            </div>
+          </div>
+          <progress id="sync-meter" aria-label="正在同步，歌曲总数未知" hidden></progress>
+          <dl class="sync-counts">
+            <div><dt>本次读取</dt><dd id="sync-read">0 首</dd></div>
+            <div><dt>本次新增</dt><dd id="sync-added">0 首</dd></div>
+          </dl>
+          <p id="sync-message" role="status" aria-live="polite"></p>
+        </section>
+        <div class="filters" id="filters">
+          <label class="search"><span aria-hidden="true">⌕</span><input type="search" id="query" maxlength="160" placeholder="搜索标题或作者" aria-label="搜索标题或作者"></label>
+          <label class="select" id="folder-control" hidden><span class="sr-only">按收藏夹筛选</span><select id="folder"></select></label>
+          <label class="select" id="kind-control"><span class="sr-only">按类型筛选</span><select id="kind"><option value="all">全部类型</option><option value="video">视频</option><option value="gallery">图文</option></select></label>
+          <label class="select"><span class="sr-only">作品排序</span><select id="order"><option value="saved">原始顺序</option><option value="newest">最新发布优先</option><option value="oldest">最早发布优先</option><option value="title">按标题排序</option></select></label>
+        </div>
+        <div class="results-row" id="results-row">
+          <p id="results"></p>
+          <div class="results-actions">
+            <label id="covers-control" hidden><input type="checkbox" id="covers"> 加载在线封面</label>
+            <form id="music-jump" class="music-jump" hidden>
+              <label for="music-index">定位到第</label>
+              <input id="music-index" name="index" type="number" min="1" step="1" inputmode="numeric" required>
+              <button type="submit" class="button">首</button>
+            </form>
+          </div>
+        </div>
+        <div id="empty" class="empty" hidden></div>
+        <div id="grid" class="grid"></div>
+        <div id="pages" class="pages" hidden>
+          <button type="button" class="button" id="previous">上一页</button><span id="page-label"></span><button type="button" class="button" id="next">下一页</button>
+        </div>
+      </section>
+      <section class="inline-player" id="inline-player" aria-label="Dousic 播放器" hidden>
+        <button class="inline-summary" id="player-locate" type="button" title="在收藏列表定位当前歌曲" aria-label="在收藏列表定位当前歌曲">
+          <span class="inline-cover" id="player-cover" aria-hidden="true"><span>♫</span></span>
+          <span class="inline-track-text">
+            <strong id="player-track"></strong>
+            <span id="player-status" role="status" aria-live="polite"></span>
+          </span>
+          <svg class="locate-mark" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="1.5"/><path d="M12 2v4m0 12v4M2 12h4m12 0h4"/></svg>
+        </button>
+        <div class="inline-controls">
+          <button class="transport-button" id="player-prev" type="button" aria-label="上一首" title="上一首" disabled>
+            <svg viewBox="0 0 24 24" width="21" height="21" fill="currentColor" aria-hidden="true"><path d="M4 4h2v16H4zM20 4 7 12l13 8z"/></svg>
+          </button>
+          <button class="transport-button transport-main" type="button" id="player-toggle" aria-label="暂停" disabled>
+            <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor" aria-hidden="true"><path id="player-toggle-icon" d="M6 4h4v16H6zM14 4h4v16h-4z"/></svg>
+          </button>
+          <button class="transport-button" id="player-next" type="button" aria-label="下一首" title="下一首" disabled>
+            <svg viewBox="0 0 24 24" width="21" height="21" fill="currentColor" aria-hidden="true"><path d="M18 4h2v16h-2zM4 4l13 8-13 8z"/></svg>
+          </button>
+          <label class="select player-mode-select">
+            <span class="sr-only">播放方式</span>
+            <select id="player-mode">
+              <option value="sequential">顺序播放</option>
+              <option value="shuffle">随机播放</option>
+              <option value="repeat">单曲循环</option>
+            </select>
+          </label>
+        </div>
+        <div class="inline-progress">
+          <div class="inline-timeline">
+            <progress id="player-meter" max="1" value="0" aria-label="当前播放进度" hidden></progress>
+            <input id="player-seek" type="range" min="0" max="1" step="any" value="0" aria-label="播放进度" disabled>
+          </div>
+          <span id="player-time">--:-- / --:--</span>
+        </div>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

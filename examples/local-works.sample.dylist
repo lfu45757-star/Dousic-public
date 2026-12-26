@@ -1,0 +1,9 @@
+{
+  "app": "DouyinShuffle",
+  "format": 2,
+  "count": 2,
+  "items": [
+    { "AwemeId": "7000000000000000001", "Desc": "测试作品", "AuthorName": "示例创作者", "CreateTime": 1767355200, "Status": 0 },
+    { "AwemeId": "7000000000000000002", "Desc": "测试图集", "AuthorName": "示例创作者", "CreateTime": 1767355200, "Status": 2 }
+  ]
+}

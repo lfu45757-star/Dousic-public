@@ -1,0 +1,8 @@
+{
+  "manifest_version": 3,
+  "name": "Dousic · 抖音收藏库",
+  "version": "0.3.13",
+  "description": "读取自己的抖音收藏，在本机浏览和整理。",
+  "permissions": ["activeTab", "scripting"],
+  "action": { "default_title": "Dousic 抖音收藏", "default_popup": "popup.html" }
+}

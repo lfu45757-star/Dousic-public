@@ -1,0 +1,20 @@
+node_modules/
+*.zip
+*.dylist
+!examples/local-works.sample.dylist
+*.sqlite*
+*.favorites.json
+desktop/bin/
+desktop/obj/
+dist/
+.env
+.env.*
+*.log
+*.pdb
+*.user
+*.suo
+.vs/
+**/DouyinProfile/
+**/LibraryProfile/
+**/EBWebView/
+**/User Data/
