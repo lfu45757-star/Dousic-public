@@ -1,4 +1,4 @@
-import { FAVORITES_URL, LibraryInputError, mergePage, musicCover, preferMusicCover, selectItems, workUrl } from './library-model.js';
+import { FAVORITES_URL, LibraryInputError, musicCover, preferMusicCover, selectItems, workUrl } from './library-model.js';
 import { emptyLibrary, readLibrary, updateLibrary, readMusicLibrary, saveMusicBatch, saveMusicOrder, clearMusicLibrary } from './storage.js';
 import { createMusicQueue, playbackModes } from './music-queue.js';
 import { MUSIC_ROW, MUSIC_GAP, musicJumpOffset, musicWindow } from './music-viewport.js';
@@ -23,9 +23,13 @@ const description = {
   browser: extension || desktop ? '在本机浏览从你的抖音收藏页读取的作品。' :
     '可用 Dousic 浏览器扩展读取抖音收藏。'
 };
-const labels = { music: '收藏音乐', browser: desktop ? '抖音作品' : '网页收藏' };
-let source = new URL(location.href).searchParams.get('source');
-if (!Object.hasOwn(labels, source) || (source === 'music' && !desktop)) source = desktop ? 'music' : 'browser';
+const labels = { music: '收藏音乐', browser: '网页收藏' };
+const source = desktop ? 'music' : 'browser';
+if (desktop) {
+  $('.sidebar').remove();
+} else {
+  $('.sidebar').hidden = false;
+}
 let library = emptyLibrary();
 let page = 0;
 let loadVersion = 0;
@@ -40,9 +44,7 @@ let playQueue = createMusicQueue([]);
 let playMode = 'sequential';
 let scrubTime = null;
 let seekNoticeUntil = 0;
-let musicCovers = true;
 try {
-  musicCovers = localStorage.getItem('dousic-music-covers') !== 'off';
   const saved = localStorage.getItem('dousic-play-mode');
   if (Object.hasOwn(playbackModes, saved)) playMode = saved;
 } catch { /* Use the defaults. */ }
@@ -134,7 +136,7 @@ function showCover(container, { coverUrl, coverFallbackUrl }, lazy = false) {
 
 function renderPlayerCover() {
   const artwork = $('#player-cover');
-  const cover = musicCovers ? preferMusicCover(activeTrack, playingState) : {};
+  const cover = preferMusicCover(activeTrack, playingState);
   const key = JSON.stringify([activeRequest, cover.coverUrl, cover.coverFallbackUrl]);
   if (artwork.dataset.key === key) return;
   artwork.dataset.key = key;
@@ -226,7 +228,7 @@ function renderCard(item, index) {
     media.dataset.musicIndex = String(index);
     media.setAttribute('aria-label', `在 Dousic 播放《${title}》`);
     media.append(element('span', 'art-shape'));
-    if ($('#covers').checked) showCover(media, musicCover(item), true);
+    showCover(media, musicCover(item), true);
     const marker = element('span', 'music-play-mark', '▶');
     marker.setAttribute('aria-hidden', 'true');
     media.append(marker);
@@ -273,22 +275,21 @@ function refreshMusicWindow() {
   const sticky = $('#results-row').offsetHeight;
   const range = musicWindow(visibleItems.length, bounds.width, sticky - bounds.top, Math.max(1, window.innerHeight - sticky));
   const { columnGrid, top, bottom, cards } = musicView;
-  const covers = $('#covers').checked;
-  const key = `${range.start},${range.end},${range.columns},${range.before},${range.after},${covers}`;
+  const key = `${range.start},${range.end},${range.columns},${range.before},${range.after}`;
   if (musicView.key !== key) {
     musicView.key = key;
     columnGrid.style.setProperty('--music-columns', range.columns);
     top.style.height = `${range.before}px`;
     bottom.style.height = `${range.after}px`;
     for (const [index, info] of cards) {
-      if (index < range.start || index >= range.end || info.item !== visibleItems[index] || info.covers !== covers) {
+      if (index < range.start || index >= range.end || info.item !== visibleItems[index]) {
         info.node.remove();
         cards.delete(index);
       }
     }
     let position = columnGrid.firstChild;
     for (let i = range.start; i < range.end; ++i) {
-      if (!cards.has(i)) cards.set(i, { item: visibleItems[i], covers, node: renderCard(visibleItems[i], i) });
+      if (!cards.has(i)) cards.set(i, { item: visibleItems[i], node: renderCard(visibleItems[i], i) });
       const { node } = cards.get(i);
       if (node !== position) columnGrid.insertBefore(node, position);
       position = node.nextSibling;
@@ -358,16 +359,14 @@ function showEmpty(hasItems) {
       copy = '先点击「登录抖音」，登录后点「返回收藏库」。已登录可以直接点击「同步收藏音乐」，同步不会切换页面。';
       if (!sync.phase) {
         action = element('button', 'button', '同步收藏音乐');
-        action.type = 'button'; action.onclick = () => openDesktopDouyin('music');
+        action.type = 'button'; action.onclick = startSync;
       }
     }
-  } else if (source === 'browser' && (extension || desktop)) {
+  } else if (extension) {
     title = '还没有读取抖音收藏';
-    copy = desktop ? '打开抖音收藏页，按提示登录。等作品加载后，在抖音页面上方点击「读取已加载的作品」。' :
-      '在抖音登录并打开自己的收藏页，然后点击 Dousic 扩展图标读取已加载的作品。';
-    action = element(desktop ? 'button' : 'a', 'button', '打开抖音收藏');
-    if (desktop) { action.type = 'button'; action.onclick = () => openDesktopDouyin('works'); }
-    else { action.href = FAVORITES_URL; action.target = '_blank'; action.rel = 'noopener noreferrer'; }
+    copy = '在抖音登录并打开自己的收藏页，然后点击 Dousic 扩展图标读取已加载的作品。';
+    action = element('a', 'button', '打开抖音收藏');
+    action.href = FAVORITES_URL; action.target = '_blank'; action.rel = 'noopener noreferrer';
   } else {
     title = '尚未同步收藏';
     copy = '请在 Dousic 浏览器扩展或桌面版中打开抖音收藏页，再读取已加载的作品。';
@@ -395,7 +394,7 @@ function render() {
   $('#clear').disabled = false;
   $('#filters').hidden = !library.items.length;
   $('#results-row').hidden = !library.items.length;
-  $('#covers-control').hidden = !library.items.some(item => item.coverUrl);
+  $('#covers-control').hidden = music || !library.items.some(item => item.coverUrl);
   const items = selectItems(library, { query: $('#query').value, kind: $('#kind').value, order: $('#order').value, folder: $('#folder').value });
   visibleItems = items;
   $('#results-row').classList.toggle('music-results', music);
@@ -455,19 +454,17 @@ async function refresh() {
   render();
 }
 
-async function setSource(next) {
-  if (source !== next) window.scrollTo(0, 0);
-  source = next;
+async function resetLibrary() {
   const url = new URL(location.href);
-  url.searchParams.set('source', next);
+  url.searchParams.set('source', source);
   history.replaceState(null, '', url);
   for (const button of document.querySelectorAll('[data-source]')) {
-    if (button.dataset.source === next) button.setAttribute('aria-current', 'page');
+    if (button.dataset.source === source) button.setAttribute('aria-current', 'page');
     else button.removeAttribute('aria-current');
   }
   library = emptyLibrary();
   loaded = false;
-  $('#covers').checked = next === 'music' && musicCovers;
+  $('#covers').checked = source === 'music';
   resetFilters();
   setFolders();
   render();
@@ -476,7 +473,7 @@ async function setSource(next) {
 
 for (const button of document.querySelectorAll('[data-source]')) button.addEventListener('click', () => {
   feedback('');
-  void setSource(button.dataset.source);
+  void resetLibrary();
 });
 let searchTimer;
 $('#query').addEventListener('input', event => {
@@ -486,14 +483,7 @@ $('#query').addEventListener('input', event => {
   else searchTimer = setTimeout(render, 100);
 });
 for (const selector of ['#kind', '#folder', '#order']) $(selector).addEventListener('change', () => { page = 0; render(); });
-$('#covers').addEventListener('change', event => {
-  if (source === 'music') {
-    musicCovers = event.target.checked;
-    try { localStorage.setItem('dousic-music-covers', musicCovers ? 'on' : 'off'); } catch { /* Preference is still kept in memory. */ }
-    renderPlayer();
-  }
-  render();
-});
+$('#covers').addEventListener('change', render);
 for (const [selector, step] of [['#previous', -1], ['#next', 1]]) $(selector).addEventListener('click', () => {
   page += step;
   render();
@@ -533,22 +523,19 @@ $('#clear').addEventListener('click', async () => {
     }
     else await updateLibrary(key, () => ({ library: emptyLibrary() }));
     channel?.postMessage(key);
-    if (key === source) await setSource(key);
+    await resetLibrary();
     feedback('已清空本地收藏。');
   } catch { feedback('无法清空本地收藏，请重试。'); }
 });
 channel?.addEventListener('message', event => { if (event.data === source) void refresh(); });
-function openDesktopDouyin(mode) {
-  if (mode === 'music' && source !== 'music') void setSource('music');
-  desktop.postMessage(mode === 'works' ? 'open-douyin-works' : 'start-douyin-music');
+function startSync() {
+  desktop.postMessage('start-douyin-music');
 }
 
 if (desktop) {
-  document.querySelector('[data-source="music"]').hidden = false;
-  $('#browser-label').textContent = labels.browser;
   $('#desktop-actions').hidden = false;
   $('#desktop-login').addEventListener('click', () => desktop.postMessage('login-douyin'));
-  $('#desktop-douyin').addEventListener('click', () => openDesktopDouyin('music'));
+  $('#desktop-douyin').addEventListener('click', startSync);
   const mode = $('#player-mode');
   mode.value = playMode;
   mode.addEventListener('change', () => {
@@ -567,8 +554,6 @@ if (desktop) {
   $('#player-locate').addEventListener('click', async () => {
     const id = activeTrack?.id;
     if (!id) return;
-    if (source !== 'music') await setSource('music');
-    if (activeTrack?.id !== id) return;
     let index = visibleItems.findIndex(item => item.id === id);
     if (index < 0 && library.items.some(item => item.id === id)) {
       resetFilters();
@@ -647,7 +632,6 @@ if (desktop) {
   window.addEventListener('pointercancel', event => { if (scrubPointer?.id === event.pointerId) cancelScrub(); }, true);
   $('#sync-show').addEventListener('click', () => desktop.postMessage('show-douyin-music'));
   $('#sync-stop').addEventListener('click', () => desktop.postMessage('stop-douyin-music'));
-  document.querySelector('.sidebar .brand').addEventListener('click', event => { event.preventDefault(); void setSource('music'); });
   desktop.addEventListener('message', async ({ data }) => {
     if (data?.type === 'dousic-player-state') {
       if (!activeRequest || data.requestId !== activeRequest) return;
@@ -709,36 +693,32 @@ if (desktop) {
       updateMusicProgress(data);
       return;
     }
-    const music = data?.type === 'dousic-music-capture';
-    if ((!music && data?.type !== 'dousic-desktop-capture') || !Array.isArray(data.items) || data.items.length > 5_000) return;
-    const key = music ? 'music' : 'browser';
+    if (data?.type !== 'dousic-music-capture' || !Array.isArray(data.items) ||
+        !data.items.length || data.items.length > 5_000) return;
     try {
-      if (music && !data.items.length) return;
-      const task = music ? pendingSave.then(() => saveMusicBatch(data.items)) : updateLibrary(key, current => mergePage(current, data.items));
-      if (music) pendingSave = task.catch(() => {});
+      const task = pendingSave.then(() => saveMusicBatch(data.items));
+      pendingSave = task.catch(() => {});
       const saved = await task;
       const { added } = saved;
-      if (music && typeof data.runId === 'string' && data.runId === sync.id) {
+      if (typeof data.runId === 'string' && data.runId === sync.id) {
         for (const row of data.items) if (typeof row?.id === 'string') syncOrder.add(row.id);
         sync.added += added;
         saveCommit();
         showMusicProgress();
       }
-      if (!music || saved.changed) channel?.postMessage(key);
-      if (music && source === key && library !== saved.library) {
+      if (saved.changed) channel?.postMessage('music');
+      if (library !== saved.library) {
         ++loadVersion;
         library = saved.library;
         loaded = true;
         render();
-      } else if (!music && source === key) await refresh();
-      else if (!music) await setSource(key);
-      if (!music) feedback(`新增 ${fmt.format(added)} 件作品，收藏库共 ${fmt.format(saved.library.items.length)} 件。`);
+      }
     } catch (error) {
       const message = error instanceof LibraryInputError ? error.message : '有条目未能保存，请确认本地存储可用后重新同步。';
-      if (music && data.runId === sync.id) { sync.storageError = message; saveCommit(); showMusicProgress(); }
+      if (data.runId === sync.id) { sync.storageError = message; saveCommit(); showMusicProgress(); }
       else feedback(message);
     }
   });
   desktop.postMessage('get-douyin-music-progress');
 }
-void setSource(source);
+void resetLibrary();

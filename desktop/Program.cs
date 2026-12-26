@@ -79,11 +79,19 @@ internal static class Program
         var root = smoke ? Path.Combine(Path.GetTempPath(), "Dousic-smoke-" + Guid.NewGuid().ToString("N"))
             : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Dousic");
         if (args.Contains("--metrics", StringComparer.Ordinal)) Metrics.Enable(root);
-        return app.Run(new LibraryWindow(root, smoke));
+        // A second launch reopens the tray window rather than sharing a live profile.
+        if (smoke) return app.Run(new LibraryWindow(root, true));
+        using var show = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\Dousic.Music.Show", out var first);
+        if (!first) { show.Set(); return 0; }
+        var window = new LibraryWindow(root, false);
+        var listener = ThreadPool.RegisterWaitForSingleObject(show, (_, _) =>
+            window.Dispatcher.BeginInvoke(window.RestoreWindow), null, Timeout.Infinite, false);
+        try { return app.Run(window); }
+        finally { listener.Unregister(null); }
     }
 }
 
-internal sealed class LibraryWindow : Window
+internal sealed partial class LibraryWindow : Window
 {
     private const string AppDomain = "dousic-app.invalid";
     private const string AppPage = "https://" + AppDomain + "/index.html";
@@ -116,20 +124,37 @@ internal sealed class LibraryWindow : Window
         views.Children.Add(library);
         Content = views;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        Background = new SolidColorBrush(Color.FromRgb(17, 18, 18));
+        Background = new SolidColorBrush(Color.FromRgb(23, 24, 33));
+        SourceInitialized += (_, _) => MatchTitleBar();
+        Application.Current.SessionEnding += (_, _) => quitting = true;
         if (smoke) { ShowInTaskbar = false; Opacity = 0; }
-        Loaded += (_, _) => _ = LoadAsync();
+        Loaded += StartLibrary;
+        void StartLibrary(object sender, RoutedEventArgs args)
+        {
+            Loaded -= StartLibrary;
+            _ = LoadAsync();
+        }
         Closing += async (_, e) =>
         {
             if (exitReady) return;
             if (exitRequested) { e.Cancel = true; return; }
+            if (!quitting && (!smoke || testTrayClose) && EnsureTray())
+            {
+                e.Cancel = true;
+                // WPF cannot change Visibility until the cancelled close has unwound.
+                _ = Dispatcher.BeginInvoke(() =>
+                {
+                    if (!quitting && !exitRequested) { Hide(); Metrics.Write("tray hidden"); }
+                });
+                return;
+            }
             if (douyin is null) return;
             e.Cancel = true;
             exitRequested = true;
             try { await DisposeDouyinAsync(); }
             finally { exitReady = true; _ = Dispatcher.BeginInvoke(Close); }
         };
-        Closed += (_, _) => library.Dispose();
+        Closed += (_, _) => { DisposeTray(); library.Dispose(); };
     }
 
     private async Task LoadAsync()
@@ -200,8 +225,8 @@ internal sealed class LibraryWindow : Window
                 if (startMusic) Metrics.Write("sync-request");
                 var openLogin = message == "\"login-douyin\"";
                 var showMusic = message == "\"show-douyin-music\"";
-                if (!startMusic && !openLogin && !showMusic && message != "\"open-douyin-works\"") return;
-                try { await OpenDouyinAsync(startMusic || showMusic || openLogin, startMusic, openLogin: openLogin); }
+                if (!startMusic && !openLogin && !showMusic) return;
+                try { await OpenDouyinAsync(musicMode: true, startMusic, openLogin: openLogin); }
                 catch
                 {
                     const string error = "无法打开抖音页面，请检查网络后重试。";
@@ -229,7 +254,7 @@ internal sealed class LibraryWindow : Window
             };
             MessageBox.Show(this, $"Dousic 无法启动。{detail}\n错误代码：0x{error.HResult:X8}" +
                 (log is null ? "" : "\n诊断记录：" + log), "Dousic", MessageBoxButton.OK, MessageBoxImage.Error);
-            Close();
+            Quit();
         }
     }
 
@@ -358,33 +383,28 @@ internal sealed class LibraryWindow : Window
             {
                 var result = await core.ExecuteScriptAsync("""
                     document.documentElement.lang === 'zh-CN' && document.title === 'Dousic · 抖音收藏库' &&
-                    document.querySelectorAll('[data-source]').length === 2 &&
-                    !document.querySelector('[data-source=demo],[data-source=mylike],#import,#file') &&
-                    document.querySelector('[data-source=music]').getAttribute('aria-current') === 'page' &&
+                    document.documentElement.dataset.layout === 'music' &&
+                    !document.querySelector('.sidebar,[data-source],#import,#file') &&
+                    document.querySelector('#covers').checked && document.querySelector('#covers-control').hidden &&
+                    getComputedStyle(document.querySelector('.shell')).display === 'block' &&
                     !document.querySelector('#desktop-actions').hidden &&
                     document.querySelector('#desktop-login').textContent === '登录抖音' && document.querySelector('#desktop-douyin').textContent === '同步收藏音乐'
                     """);
                 if (result == "true")
                 {
-                    core.PostWebMessageAsJson("""{"type":"dousic-desktop-capture","items":[{"id":"123","title":"Fixture work","kind":"video"}]}""");
-                    for (var poll = 0; poll < 40; poll++)
-                    {
-                        var saved = await core.ExecuteScriptAsync("document.querySelector('.card h3')?.textContent === 'Fixture work' && document.querySelector('#feedback').textContent.includes('新增 1 件作品')");
-                        if (saved == "true")
-                        {
-                            await SmokeMusicAsync(core);
-                            await SmokePlaybackAsync(core);
-                            await SmokeLatePlaybackAsync(core);
-                            await SmokeMusicViewportAsync(core);
-                            await SmokeProfileAsync();
-                            await SmokeLongSyncAsync(core);
-                            await SmokeStorageAsync(core);
-                            Application.Current.Shutdown(0);
-                            return;
-                        }
-                        await Task.Delay(150);
-                    }
-                    throw new InvalidOperationException("The local capture message was not saved.");
+                    await SmokeMusicAsync(core);
+                    await SmokePlaybackAsync(core);
+                    await SmokeLatePlaybackAsync(core);
+                    await SmokeMusicViewportAsync(core);
+                    await SmokeProfileAsync();
+                    await SmokeLongSyncAsync(core);
+                    await SmokeStorageAsync(core);
+                    // Exercise the same menu item used to fully exit from the tray.
+                    if (tray?.ContextMenuStrip?.Items["exit"] is not { } exitItem)
+                        throw new InvalidOperationException("Missing tray exit command.");
+                    await SmokeHideAsync();
+                    exitItem.PerformClick();
+                    return;
                 }
                 await Task.Delay(150);
             }
@@ -454,7 +474,6 @@ internal sealed class LibraryWindow : Window
               });
             </script>
             """;
-        await core.ExecuteScriptAsync("document.querySelector('[data-source=music]').click()");
         await OpenDouyinAsync(musicMode: true, startMusic: false, fixture, openLogin: true);
         var loginConfirmed = false;
         for (var poll = 0; poll < 35; poll++)
@@ -470,7 +489,7 @@ internal sealed class LibraryWindow : Window
         {
             if (douyin is { IsPageShown: true }) throw new InvalidOperationException("Synchronization opened the foreground page.");
             var saved = await core.ExecuteScriptAsync("""
-                document.querySelector('#item-count').textContent === '2 首音乐' &&
+                document.querySelector('#covers-control').hidden && document.querySelector('#item-count').textContent === '2 首音乐' &&
                 document.querySelector('#sync-progress').dataset.phase === 'running' &&
                 document.querySelector('#sync-read').textContent === '2 首' &&
                 document.querySelector('#sync-added').textContent === '2 首' &&
@@ -633,19 +652,27 @@ internal sealed class LibraryWindow : Window
               document.querySelectorAll('.music-card').length < 50 && document.querySelector('#results').textContent.includes('302')
             """, "Continuous scroll could not reach the tail of the list with bounded DOM.");
         await core.ExecuteScriptAsync("""
-            document.querySelector('[data-source="browser"]').click();
             document.querySelector('#player-locate').click();
             """);
         await WaitPlaybackCheckAsync(core, """
             (() => {
               const card = document.activeElement?.closest('.music-card.is-current');
               const title = document.querySelector('#player-track').textContent;
-              return document.querySelector('[data-source="music"]').getAttribute('aria-current') === 'page' &&
+              return document.documentElement.dataset.layout === 'music' &&
                 card?.querySelector('h3')?.textContent === title &&
                 document.activeElement.getAttribute('aria-current') === 'true' &&
                 card.querySelector('.music-current-tag').textContent === '正在播放';
             })()
             """, "The player locate action did not reveal and focus the current virtualized music card.");
+    }
+
+    private async Task SmokeHideAsync()
+    {
+        testTrayClose = true;
+        try { Close(); }
+        finally { testTrayClose = false; }
+        await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Background);
+        if (IsVisible || tray?.Visible != true) throw new InvalidOperationException("Close did not minimize to the tray.");
     }
 
     private async Task SmokeNextAsync(CoreWebView2 core, string mode, string title, string artwork)
@@ -658,7 +685,15 @@ internal sealed class LibraryWindow : Window
         if (mode == "shuffle" && douyin is { } pane && !await pane.InterruptNextFixturePlaybackAsync())
             throw new InvalidOperationException("Could not arm the shuffle test.");
         // Seek almost to the end with a real drag, then let the media element finish naturally.
-        await SmokeDragTimelineAsync(core, .965);
+        await SmokeDragTimelineAsync(core, mode == "sequential" ? .65 : .965);
+        if (mode == "sequential")
+        {
+            await SmokeHideAsync();
+            await Task.Delay(1200);
+            if (lastPlayer.Phase != "playing" || lastPlayer.RequestId != before.RequestId || lastPlayer.Position < 7)
+                throw new InvalidOperationException("Playback did not advance while the window was hidden.");
+            Metrics.Write("tray playback advanced");
+        }
         try
         {
             await WaitPlaybackCheckAsync(core, """
@@ -673,7 +708,13 @@ internal sealed class LibraryWindow : Window
                 """ + JsonSerializer.Serialize(new[] { title, artwork }) + ")",
                 $"After a natural end, {mode} did not start the requested song and cover ({title}).",
                 () => before.RequestId != lastPlayer.RequestId && lastPlayer.Title == title && lastPlayer.Position < 8 &&
-                    (mode != "shuffle" || lastPlayer.Position > .5), polls: 95);
+                    (mode == "repeat" || lastPlayer.Position > .5), polls: 95);
+            if (mode == "sequential")
+            {
+                if (IsVisible) throw new InvalidOperationException("Background playback reopened the window.");
+                tray!.ContextMenuStrip!.Items["restore"]!.PerformClick();
+                if (!IsVisible) throw new InvalidOperationException("Tray restore failed.");
+            }
         }
         catch (InvalidOperationException ex)
         {
@@ -804,6 +845,8 @@ internal sealed class LibraryWindow : Window
               const other = await import('/storage.js?cold');
               const legacy = { id: '80001', kind: 'music', title: '旧收藏', author: '作者' };
               const card = { ...legacy, identity: 'visible-card', id: 'card:' + 'a'.repeat(64), durationSeconds: 27 };
+              // Simulate a pre-upgrade works library. Music-only mode must leave it intact.
+              await first.updateLibrary('browser', () => ({ library: { ...first.emptyLibrary(), items: [{id:'123', kind:'video'}] } }));
               const old = await other.readMusicLibrary();
               if (old.items.length !== 1502 || !old.items.some(x => x.id === '21199')) throw Error('cold read');
               await first.clearMusicLibrary();
