@@ -27,6 +27,22 @@ const labels = { music: '收藏音乐', browser: '网页收藏' };
 const source = desktop ? 'music' : 'browser';
 if (desktop) {
   $('.sidebar').remove();
+  const toggle = $('#theme-toggle');
+  function applyTheme(light) {
+    const theme = light ? 'light' : 'dark';
+    document.documentElement.dataset.theme = theme;
+    toggle.title = light ? '切换到夜间模式' : '切换到日间模式';
+    toggle.setAttribute('aria-label', toggle.title);
+    desktop.postMessage('theme:' + theme);
+  }
+  let light = false;
+  try { light = localStorage.getItem('dousic-theme') === 'light'; } catch { /* Keep the dark default. */ }
+  applyTheme(light);
+  toggle.addEventListener('click', () => {
+    applyTheme(document.documentElement.dataset.theme !== 'light');
+    try { localStorage.setItem('dousic-theme', document.documentElement.dataset.theme); }
+    catch { /* The selected theme still works for this session. */ }
+  });
 } else {
   $('.sidebar').hidden = false;
 }

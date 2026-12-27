@@ -17,16 +17,28 @@ internal sealed partial class LibraryWindow
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(nint hwnd, int attribute, ref int value, int size);
 
+    private bool lightTheme;
+
+    private void ApplyTheme(bool light)
+    {
+        lightTheme = light;
+        Background = new System.Windows.Media.SolidColorBrush(light
+            ? System.Windows.Media.Color.FromRgb(250, 249, 249)
+            : System.Windows.Media.Color.FromRgb(23, 24, 33));
+        MatchTitleBar();
+        if (tray?.ContextMenuStrip is { } menu) StyleTray(menu);
+    }
+
     private void MatchTitleBar()
     {
         if (SystemParameters.HighContrast) return;
         var handle = new WindowInteropHelper(this).Handle;
         void Set(int attribute, int value) => DwmSetWindowAttribute(handle, attribute, ref value, sizeof(int));
-        Set(20, 1); // DWMWA_USE_IMMERSIVE_DARK_MODE
+        Set(20, lightTheme ? 0 : 1); // DWMWA_USE_IMMERSIVE_DARK_MODE
         if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000)) return;
         Set(34, -2);       // DWMWA_BORDER_COLOR: no contrasting outline
-        Set(35, 0x211817); // DWMWA_CAPTION_COLOR: #171821 in COLORREF order
-        Set(36, 0xedf5f7); // DWMWA_TEXT_COLOR
+        Set(35, lightTheme ? 0xf9f9fa : 0x211817); // DWMWA_CAPTION_COLOR (COLORREF)
+        Set(36, lightTheme ? 0x2a2120 : 0xedf5f7); // DWMWA_TEXT_COLOR
     }
 
     // Only the library owns queue order and shuffle history. Mirror its enabled
@@ -55,15 +67,18 @@ internal sealed partial class LibraryWindow
         menu.Items["next"]!.Enabled = trayControls[2] == '1';
     }
 
+    private void StyleTray(Forms.ContextMenuStrip menu)
+    {
+        if (SystemParameters.HighContrast) return;
+        menu.BackColor = lightTheme ? Drawing.Color.White : Drawing.Color.FromArgb(31, 32, 43);
+        menu.ForeColor = lightTheme ? Drawing.Color.FromArgb(32, 33, 42) : Drawing.Color.FromArgb(248, 245, 242);
+        menu.Renderer = new TrayRenderer(lightTheme);
+    }
+
     private Forms.ContextMenuStrip BuildTrayMenu()
     {
         var menu = new Forms.ContextMenuStrip { ShowImageMargin = false };
-        if (!SystemParameters.HighContrast)
-        {
-            menu.BackColor = Drawing.Color.FromArgb(31, 32, 43);
-            menu.ForeColor = Drawing.Color.FromArgb(248, 245, 242);
-            menu.Renderer = new TrayRenderer();
-        }
+        StyleTray(menu);
         void Add(string key, string label, Action action)
         {
             var item = menu.Items.Add(label, null, (_, _) => action());
@@ -85,14 +100,14 @@ internal sealed partial class LibraryWindow
         return menu;
     }
 
-    private sealed class TrayRenderer : Forms.ToolStripRenderer
+    private sealed class TrayRenderer(bool light) : Forms.ToolStripRenderer
     {
         protected override void OnRenderToolStripBackground(Forms.ToolStripRenderEventArgs e)
             => e.Graphics.Clear(e.ToolStrip.BackColor);
 
         protected override void OnRenderSeparator(Forms.ToolStripSeparatorRenderEventArgs e)
         {
-            using var pen = new Drawing.Pen(Drawing.Color.FromArgb(58, 58, 72));
+            using var pen = new Drawing.Pen(light ? Drawing.Color.FromArgb(229, 227, 232) : Drawing.Color.FromArgb(58, 58, 72));
             int y = e.Item.Height / 2;
             e.Graphics.DrawLine(pen, 12, y, e.Item.Width - 12, y);
         }
@@ -100,7 +115,7 @@ internal sealed partial class LibraryWindow
         protected override void OnRenderMenuItemBackground(Forms.ToolStripItemRenderEventArgs e)
         {
             if (!e.Item.Selected || !e.Item.Enabled) return;
-            using var brush = new Drawing.SolidBrush(Drawing.Color.FromArgb(73, 46, 62));
+            using var brush = new Drawing.SolidBrush(light ? Drawing.Color.FromArgb(255, 240, 243) : Drawing.Color.FromArgb(73, 46, 62));
             using var path = new Drawing.Drawing2D.GraphicsPath();
             var box = new Drawing.Rectangle(5, 2, e.Item.Width - 10, e.Item.Height - 4);
             path.AddRoundedRectangle(box, new Drawing.Size(9, 9));
@@ -112,7 +127,7 @@ internal sealed partial class LibraryWindow
 
         protected override void OnRenderItemText(Forms.ToolStripItemTextRenderEventArgs e)
         {
-            var accent = Drawing.Color.FromArgb(255, 159, 177);
+            var accent = light ? Drawing.Color.FromArgb(187, 42, 80) : Drawing.Color.FromArgb(255, 159, 177);
             var color = !e.Item.Enabled ? Drawing.Color.FromArgb(146, 146, 161)
                 : e.Item.Selected ? accent : e.Item.ForeColor;
             var glyph = e.Item.Name switch

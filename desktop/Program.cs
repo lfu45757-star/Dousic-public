@@ -101,6 +101,7 @@ internal sealed partial class LibraryWindow : Window
     private readonly Grid views = new();
     private readonly string root;
     private readonly bool smoke;
+    private bool testSamePageRecovery;
     private DouyinPane? douyin;
     private MusicProgress? lastProgress;
     private PlayerState lastPlayer = new("idle");
@@ -177,6 +178,11 @@ internal sealed partial class LibraryWindow : Window
             {
                 if (!IsLibrary(e.Source)) return;
                 var message = e.WebMessageAsJson;
+                if (message is "\"theme:light\"" or "\"theme:dark\"")
+                {
+                    ApplyTheme(message == "\"theme:light\"");
+                    return;
+                }
                 if (ReadTrayControls(message)) return;
                 if (message.StartsWith("\"library-counts:", StringComparison.Ordinal) &&
                     Regex.IsMatch(message, "^\\x22library-counts:[0-9,]{3,40}\\x22$"))
@@ -205,7 +211,7 @@ internal sealed partial class LibraryWindow : Window
                 if (message == "\"cancel-prepare\"") { douyin?.CancelPreparation(); return; }
                 if (MusicPlayback.Parse(message, "prepare-douyin-music") is { } hint)
                 {
-                    if (hint.RequestId == currentPlaybackRequest) douyin?.PrepareNext(hint);
+                    if (!testSamePageRecovery && hint.RequestId == currentPlaybackRequest) douyin?.PrepareNext(hint);
                     return;
                 }
                 if (MusicPlayback.Parse(message) is { } playback)
@@ -530,6 +536,30 @@ internal sealed partial class LibraryWindow : Window
         throw new InvalidOperationException($"No incremental scroll results from hidden fixture. Last status: {lastProgress}");
     }
 
+    private async Task SmokeThemeAsync(CoreWebView2 core)
+    {
+        foreach (var theme in new[] { "light", "dark" })
+        {
+            var result = await core.ExecuteScriptAsync($$"""
+                (() => {
+                  const toggle = document.querySelector('#theme-toggle');
+                  const track = document.querySelector('#player-track').textContent;
+                  toggle.click();
+                  return document.documentElement.dataset.theme === '{{theme}}' &&
+                    getComputedStyle(document.documentElement).colorScheme === '{{theme}}' &&
+                    localStorage.getItem('dousic-theme') === '{{theme}}' &&
+                    document.querySelector('#player-track').textContent === track &&
+                    document.querySelector('#player-status').textContent === '已暂停' &&
+                    document.querySelector('#item-count').textContent === '2 首音乐' &&
+                    document.documentElement.scrollWidth <= document.documentElement.clientWidth;
+                })()
+                """);
+            for (var n = 0; n < 20 && lightTheme != (theme == "light"); n++) await Task.Delay(50);
+            if (result != "true" || lightTheme != (theme == "light"))
+                throw new InvalidOperationException($"Library theme switch failed: {theme}.");
+        }
+    }
+
     private async Task SmokePlaybackAsync(CoreWebView2 core)
     {
         await core.ExecuteScriptAsync("""
@@ -542,6 +572,7 @@ internal sealed partial class LibraryWindow : Window
             {
                 await core.ExecuteScriptAsync("document.querySelector('#player-toggle').click()");
                 await WaitPlayerAsync(core, "已暂停");
+                await SmokeThemeAsync(core);
                 await WaitPlaybackCheckAsync(core, """
                     (() => {
                       const cover = document.querySelector('#player-cover img');
@@ -572,6 +603,9 @@ internal sealed partial class LibraryWindow : Window
                     var trace = await core.ExecuteScriptAsync("window.__smokeTimelineTrace");
                     throw new InvalidOperationException($"{ex.Message} Host: {lastPlayer}. Pointer: {trace}", ex);
                 }
+                // The interruption is injected into this specific fixture page. Exercise
+                // same-page recovery separately from promotion of a prepared WebView.
+                testSamePageRecovery = true;
                 var seekedPosition = lastPlayer.Position;
                 await core.ExecuteScriptAsync("document.querySelector('#player-toggle').click()");
                 await WaitPlayerAsync(core, "正在播放");
@@ -599,6 +633,7 @@ internal sealed partial class LibraryWindow : Window
                 instance = await pane.ReadFixtureInstanceAsync();
                 await SmokeNextAsync(core, "repeat", "样本歌曲二", "second");
                 if (instance != await pane.ReadFixtureInstanceAsync()) throw new InvalidOperationException("Repeat unnecessarily reloaded the page.");
+                testSamePageRecovery = false;
                 await SmokePreparedAsync(core, pane);
                 if (douyin.IsPageShown) throw new InvalidOperationException("Inline playback left the music library.");
                 return;
