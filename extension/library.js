@@ -1,6 +1,6 @@
 import { FAVORITES_URL, LibraryInputError, musicCover, preferMusicCover, selectItems, workUrl } from './library-model.js';
 import { emptyLibrary, readLibrary, updateLibrary, readMusicLibrary, saveMusicBatch, saveMusicOrder, clearMusicLibrary } from './storage.js';
-import { createMusicQueue, playbackModes } from './music-queue.js';
+import { createMusicQueue, playbackModes, planHandoff } from './music-queue.js';
 import { MUSIC_ROW, MUSIC_GAP, musicJumpOffset, musicWindow } from './music-viewport.js';
 
 const $ = selector => document.querySelector(selector);
@@ -210,6 +210,15 @@ function playbackMessage(type, item, requestId, automatic = false) {
   return { type, requestId, id: item.id, title: item.title, author: item.author, durationSeconds: item.durationSeconds || 0, automatic };
 }
 
+let handoff = null;
+function updateHandoff(state) {
+  const next = activity.has(sync.phase) ? null : planHandoff(playQueue, playMode, state, handoff);
+  if (next === handoff) return;
+  if (next) desktop.postMessage(playbackMessage('prepare-douyin-music', next.track, next.requestId));
+  else desktop.postMessage('cancel-prepare');
+  handoff = next;
+}
+
 function requestPlayback(item, keepQueue = false, automatic = false) {
   if (activity.has(sync.phase)) { feedback('请先停止同步，或等同步结束后再播放。'); return; }
   feedback('');
@@ -217,6 +226,7 @@ function requestPlayback(item, keepQueue = false, automatic = false) {
     playQueue = createMusicQueue(visibleItems.some(track => track.id === item.id) ? visibleItems : [item]);
     playQueue.start(item.id);
   }
+  handoff = null; // The host validates and consumes the preceding hint on this request.
   activeTrack = item;
   activeRequest = crypto.randomUUID();
   scrubTime = null;
@@ -550,6 +560,7 @@ if (desktop) {
   mode.addEventListener('change', () => {
     if (!Object.hasOwn(playbackModes, mode.value)) return;
     playMode = mode.value;
+    updateHandoff(playingState);
     try { localStorage.setItem('dousic-play-mode', playMode); } catch { /* The selection persists for this run. */ }
     renderPlayer();
   });
@@ -659,6 +670,7 @@ if (desktop) {
         const next = playQueue.next(data.trackId, playMode);
         if (next) { requestPlayback(next, true, true); return; }
       }
+      updateHandoff(data);
       const tick = playingState.phase === 'playing' && data.phase === 'playing' &&
         data.canPause === playingState.canPause && data.message === playingState.message &&
         data.coverUrl === playingState.coverUrl && data.coverFallbackUrl === playingState.coverFallbackUrl &&

@@ -2,15 +2,15 @@
 
 把抖音 **收藏 → 音乐** 里的歌带到 Windows 桌面。按歌名或作者搜索，点封面播放；想腾出桌面时，点击窗口右上角的 **×**，音乐会继续播放。
 
-**[下载 Windows x64 版（v0.3.15 · ZIP）](https://github.com/lfu45757-star/Dousic-public/releases/download/v0.3.15/Dousic-v0.3.15-win-x64.zip)** · [最新版本与中文更新日志](https://github.com/lfu45757-star/Dousic-public/releases/latest) · [SHA-256 校验文件](https://github.com/lfu45757-star/Dousic-public/releases/download/v0.3.15/Dousic-v0.3.15-win-x64.zip.sha256)
+**[下载 Windows x64 版（v0.3.16 · ZIP）](https://github.com/lfu45757-star/Dousic-public/releases/download/v0.3.16/Dousic-v0.3.16-win-x64.zip)** · [最新版本与中文更新日志](https://github.com/lfu45757-star/Dousic-public/releases/latest) · [SHA-256 校验文件](https://github.com/lfu45757-star/Dousic-public/releases/download/v0.3.16/Dousic-v0.3.16-win-x64.zip.sha256)
 
 > Dousic 在本机保存曲目信息，播放时连接抖音。它不下载音频，也不会把点赞视频的配乐自动加入收藏。
 
-## v0.3.15 更新
+## v0.3.16 更新
 
-- **修复自动切歌中断**：当前曲目自然结束后，如果网页中的收藏列表已经过期，Dousic 会重新打开列表，再找一次同一首歌。重试不会跳过歌曲，也不会额外消耗随机队列中的一首歌。
-- **直接从托盘切歌**：右键 Dousic 图标，在深色菜单中选择「上一首」「暂停 / 继续播放」或「下一首」。无需恢复窗口，播放顺序与主窗口一致。
-- **升级不需要重建曲库**：沿用原来的本地曲库和登录配置，主窗口布局不变。
+- **减少换歌等待**：顺序或随机播放时，在当前歌曲接近结尾时，提前打开下一首所在的收藏页，定位播放按钮。当前歌曲自然结束后再核对并播放，不提前出声，不下载或缓存音频。
+- **前台和托盘都能用**：沿用当前播放队列和原来的界面，不需要打开新开关。暂停、手动切歌、同步或更换目标时，程序会丢弃不再适用的准备结果。
+- **保留重试机制**：如果页面还没准备好、曲目过短或内存紧张，仍按常规方式查找。实际切换时间受网络和抖音页面影响，不保证完全无间隔。
 
 ## 主要功能
 

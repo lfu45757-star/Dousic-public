@@ -1,10 +1,37 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createMusicQueue, playbackModes } from '../extension/music-queue.js';
+import { createMusicQueue, playbackModes, planHandoff } from '../extension/music-queue.js';
 import { mergeMusic, preferMusicCover } from '../extension/library-model.js';
 
 const track = id => ({ id, kind: 'music', title: `Track ${id}` });
 const tracks = ['1', '2', '3', '4'].map(track);
+
+const nearingEnd = { phase: 'playing', requestId: 'request', trackId: '1', duration: 30, position: 19, hasPosition: true };
+
+test('preparation is bounded, retains the same hint, and never starts playback on its own', () => {
+  const queue = createMusicQueue(tracks);
+  queue.start('1');
+  const hint = planHandoff(queue, 'sequential', nearingEnd);
+  assert.equal(hint.track.id, '2');
+  for (const position of [20, 26, 29.99, 30])
+    assert.equal(planHandoff(queue, 'sequential', { ...nearingEnd, position }, hint), hint);
+  for (const changes of [{ position: 0 }, { position: 15 }, { phase: 'paused' }, { phase: 'ended' },
+    { duration: Infinity }, { hasPosition: false }, { trackId: '4' }])
+    assert.equal(planHandoff(queue, 'sequential', { ...nearingEnd, ...changes }, hint), null);
+  assert.equal(planHandoff(queue, 'sequential', { ...nearingEnd, position: 29 }), null);
+  assert.equal(planHandoff(queue, 'repeat', nearingEnd, hint), null);
+  assert.equal(queue.next('1', 'sequential'), hint.track);
+});
+
+test('preparation follows shuffle without consuming history and does not reuse a stale request', () => {
+  const queue = createMusicQueue(tracks, () => .23);
+  queue.start('1');
+  const hint = planHandoff(queue, 'shuffle', nearingEnd);
+  assert.notEqual(planHandoff(queue, 'shuffle', { ...nearingEnd, requestId: 'new' }, hint), hint);
+  assert.equal(queue.peekPrevious('1', 'shuffle'), null);
+  assert.equal(queue.next('1', 'shuffle'), hint.track);
+  assert.equal(queue.previous(hint.track.id, 'shuffle').id, '1');
+});
 
 test('sequential follows the selected list order and finishes without wrapping', () => {
   const queue = createMusicQueue([tracks[3], tracks[1], { id: '8', kind: 'video' }, tracks[0]]);

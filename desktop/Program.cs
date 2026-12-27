@@ -202,6 +202,12 @@ internal sealed partial class LibraryWindow : Window
                         Send(new { type = "dousic-seek-unavailable", requestId = command.RequestId });
                     return;
                 }
+                if (message == "\"cancel-prepare\"") { douyin?.CancelPreparation(); return; }
+                if (MusicPlayback.Parse(message, "prepare-douyin-music") is { } hint)
+                {
+                    if (hint.RequestId == currentPlaybackRequest) douyin?.PrepareNext(hint);
+                    return;
+                }
                 if (MusicPlayback.Parse(message) is { } playback)
                 {
                     Metrics.Write(playback.Automatic ? "auto-next" : "play-request");
@@ -593,12 +599,45 @@ internal sealed partial class LibraryWindow : Window
                 instance = await pane.ReadFixtureInstanceAsync();
                 await SmokeNextAsync(core, "repeat", "样本歌曲二", "second");
                 if (instance != await pane.ReadFixtureInstanceAsync()) throw new InvalidOperationException("Repeat unnecessarily reloaded the page.");
+                await SmokePreparedAsync(core, pane);
                 if (douyin.IsPageShown) throw new InvalidOperationException("Inline playback left the music library.");
                 return;
             }
             await Task.Delay(150);
         }
         throw new InvalidOperationException($"The linkless card could not be played while remaining in the library: {lastPlayer}");
+    }
+
+    private async Task SmokePreparedAsync(CoreWebView2 core, DouyinPane pane)
+    {
+        await core.ExecuteScriptAsync("""
+            (() => {
+              const mode = document.querySelector('#player-mode');
+              mode.value = 'sequential'; mode.dispatchEvent(new Event('change'));
+              [...document.querySelectorAll('.music-card')].find(card => card.querySelector('h3')?.textContent === '@甲创作的原声')?.querySelector('.music-play')?.click();
+            })()
+            """);
+        // The standby WebView must be created under the tray host, not the main window.
+        await SmokeHideAsync();
+        await WaitPlaybackCheckAsync(core, "true", "The next card was not prepared.",
+            () => pane.HasPreparedFixture && lastPlayer.Phase == "playing", polls: 55);
+        var instance = await pane.ReadFixtureInstanceAsync();
+        var request = lastPlayer.RequestId;
+        await WaitPlaybackCheckAsync(core, "true", "Prepared handoff did not finish in the tray.",
+            () => lastPlayer.RequestId != request && lastPlayer.Phase == "playing" &&
+                lastPlayer.Title == "样本歌曲二" && lastPlayer.Position > .6, polls: 85);
+        if (IsVisible || instance == await pane.ReadFixtureInstanceAsync() || !await pane.HasPlayedFixtureAsync())
+            throw new InvalidOperationException("Prepared playback did not transition to the new document.");
+        tray!.ContextMenuStrip!.Items["restore"]!.PerformClick();
+        var restored = lastPlayer;
+        await WaitPlaybackCheckAsync(core, "true", "Playback lost its clock on restore.",
+            () => IsVisible && lastPlayer.RequestId == restored.RequestId &&
+                lastPlayer.Phase == "playing" && lastPlayer.Position > restored.Position + .7);
+        await core.ExecuteScriptAsync("document.querySelector('#player-toggle').click()");
+        await WaitPlayerAsync(core, "已暂停");
+        await core.ExecuteScriptAsync("document.querySelector('#player-toggle').click()");
+        await WaitPlayerAsync(core, "正在播放");
+        Metrics.Write("restored controls passed");
     }
 
     private async Task SmokeTransportAsync(CoreWebView2 core, string button, string title, System.Windows.Forms.ContextMenuStrip? menu = null)
@@ -915,7 +954,7 @@ internal sealed partial class LibraryWindow : Window
 
 }
 
-internal sealed class DouyinPane : ContentControl, IDisposable
+internal sealed partial class DouyinPane : ContentControl, IDisposable
 {
     private static readonly TimeSpan LoginPause = TimeSpan.FromMilliseconds(1500);
     private SemaphoreSlim? playerPulse;
@@ -924,7 +963,7 @@ internal sealed class DouyinPane : ContentControl, IDisposable
         if (playerPulse is { CurrentCount: 0 } pulse) pulse.Release();
     }
     private readonly Grid browserHost = new();
-    private readonly WebView2CompositionControl browser = new();
+    private WebView2CompositionControl browser = new();
     private string? fixtureHtml;
     private readonly Button capture = new() { Content = "读取已加载的作品", Padding = new Thickness(12, 5, 12, 5), IsEnabled = false };
     private readonly TextBlock status = new() { Text = "如有提示，请在抖音登录，然后等待收藏列表加载。", VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap, Foreground = Brushes.White };
@@ -1008,7 +1047,7 @@ internal sealed class DouyinPane : ContentControl, IDisposable
         options.ProfileName = "Default";
         options.IsInPrivateModeEnabled = false;
         await view.EnsureCoreWebView2Async(env, options);
-        if (closed) return false;
+        if (closed || (browser != view && pending?.View != view)) return false;
         var core = view.CoreWebView2;
         LibraryWindow.Harden(core, messages: false);
         Metrics.Write("source-view-created");
@@ -1043,11 +1082,11 @@ internal sealed class DouyinPane : ContentControl, IDisposable
         };
         core.ContentLoading += (_, e) =>
         {
-            if (currentNavigation == e.NavigationId) refreshPending = false;
+            if (browser == view && currentNavigation == e.NavigationId) refreshPending = false;
         };
         core.NavigationCompleted += (_, e) =>
         {
-            if (currentNavigation != e.NavigationId) return;
+            if (browser != view || currentNavigation != e.NavigationId) return;
             refreshPending = false;
             if (!MusicMode) capture.IsEnabled = e.IsSuccess && !busy;
             Metrics.Write(e.IsSuccess ? "source-ready" : $"source-status {e.WebErrorStatus}");
@@ -1091,6 +1130,7 @@ internal sealed class DouyinPane : ContentControl, IDisposable
     internal void ShowPage()
     {
         if (closed) return;
+        CancelPreparation();
         IsPageShown = true;
         IsHitTestVisible = true;
         System.Windows.Input.KeyboardNavigation.SetTabNavigation(this, System.Windows.Input.KeyboardNavigationMode.Continue);
@@ -1182,6 +1222,7 @@ internal sealed class DouyinPane : ContentControl, IDisposable
 
     private void CancelPlayerJobs()
     {
+        CancelPreparation();
         var search = playbackSearch;
         var watch = playbackWatch;
         playbackSearch = null;
@@ -1242,6 +1283,7 @@ internal sealed class DouyinPane : ContentControl, IDisposable
         var elapsed = Stopwatch.StartNew();
         var started = false;
         var quiet = 0;
+        var finalPolls = 0;
         using var pulse = new SemaphoreSlim(0, 1);
         playerPulse = pulse;
         var previousAudible = core.IsDocumentPlayingAudio;
@@ -1260,11 +1302,14 @@ internal sealed class DouyinPane : ContentControl, IDisposable
             {
                 // Audio transitions and user controls wake the sampler immediately;
                 // silent media and pages without events still have a fallback clock.
-                var interval = !started ? (elapsed.ElapsedMilliseconds < 2_000 ? 240 : 1_350) :
+                var interval = !started ? (elapsed.ElapsedMilliseconds < 500 ? 60 : elapsed.ElapsedMilliseconds < 2_000 ? 240 : 1_350) :
                     playerState.Phase switch { "paused" => 4_000, "buffering" => 350, "unconfirmed" => 1_500, _ => 800 };
                 if (playerState is { Phase: "playing", HasPosition: true, Duration: > 0 } state &&
-                    state.Duration - state.Position is > 0 and < .8)
-                    interval = Math.Max(100, (int)((state.Duration - state.Position) * 1000) + 40);
+                    state.Duration - state.Position is >= 0 and < .8)
+                {
+                    if (finalPolls++ < 6) interval = Math.Max(35, (int)((state.Duration - state.Position) * 1000) + 10);
+                }
+                else finalPolls = 0;
                 await pulse.WaitAsync(interval, token);
                 if (core.Source != source) break;
                 if (!core.IsDocumentPlayingAudio) previousAudible = false;
@@ -1332,7 +1377,8 @@ internal sealed class DouyinPane : ContentControl, IDisposable
     {
         if (closed || !MusicMode || IsSyncActive) return;
         ReturnToLibrary();
-        var previous = playerMusic;
+        var prepared = AdoptPrepared(track);
+        var previous = prepared ? null : playerMusic;
         CancelPlayerJobs();
         playerMusic = track;
         playerCover = null;
@@ -1346,7 +1392,7 @@ internal sealed class DouyinPane : ContentControl, IDisposable
         var primed = false;
         var rewound = false;
         var searchingFromCurrent = false;
-        var highlighted = false;
+        var highlighted = prepared;
         var relocated = false;
         var reloaded = false;
         var consecutiveBlank = 0;
@@ -1390,8 +1436,8 @@ internal sealed class DouyinPane : ContentControl, IDisposable
             }
             var reuseClock = Stopwatch.StartNew();
             var checkedStart = false;
-            rewound = searchingFromCurrent;
-            var delay = searchingFromCurrent ? 0 : 250;
+            rewound = prepared || searchingFromCurrent;
+            var delay = rewound ? 0 : 250;
             while (!closed)
             {
                 await Task.Delay(delay, token);
@@ -1423,7 +1469,7 @@ internal sealed class DouyinPane : ContentControl, IDisposable
                     ReportPlayer(new("failed", track.Title, "登录或验证已失效。请先点「登录抖音」，完成后再播放。"));
                     return;
                 }
-                if (state == "play-located") { highlighted = true; idleRounds = 0; delay = 120; continue; }
+                if (state == "play-located") { highlighted = true; idleRounds = 0; delay = 70; continue; }
                 if (state == "play-manual")
                 {
                     if (!relocated) { relocated = true; highlighted = false; delay = 220; continue; }
@@ -1557,6 +1603,7 @@ internal sealed class DouyinPane : ContentControl, IDisposable
     internal void StartMusicSync(bool navigateIfNeeded = true)
     {
         if (!MusicMode || musicSync is not null || closed) return;
+        CancelPreparation();
         if (browser.CoreWebView2 is null) { startWhenReady = true; return; }
         if (playerState.Phase is "opening" or "playing" or "paused" or "buffering" or "unconfirmed") StopPlaybackForSync();
         ReturnToLibrary();

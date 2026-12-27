@@ -166,19 +166,21 @@ internal sealed partial class LibraryWindow
 
     private void HideToTray()
     {
-        if (douyin is { MusicMode: true } pane && playbackHost is null)
+        if (douyin is { MusicMode: true } pane && playbackHost?.Content is null)
         {
             var width = Math.Max(650, views.ActualWidth);
             var height = Math.Max(500, views.ActualHeight);
-            playbackHost = new Window
+            playbackHost ??= new Window
             {
                 ShowActivated = false, ShowInTaskbar = false, Focusable = false, IsHitTestVisible = false,
                 WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize, Opacity = 0,
-                Width = width, Height = height, Left = SystemParameters.VirtualScreenLeft - width - 32,
-                Top = SystemParameters.VirtualScreenTop
             };
             try
             {
+                playbackHost.Width = width;
+                playbackHost.Height = height;
+                playbackHost.Left = SystemParameters.VirtualScreenLeft - width - 32;
+                playbackHost.Top = SystemParameters.VirtualScreenTop;
                 views.Children.Remove(pane);
                 playbackHost.Content = pane;
                 playbackHost.Show();
@@ -191,11 +193,12 @@ internal sealed partial class LibraryWindow
 
     private void ReleasePlaybackHost()
     {
-        if (playbackHost is not { } host) return;
-        playbackHost = null;
+        if (playbackHost is not { Content: not null } host) return;
         host.Content = null;
         if (douyin is { } pane && !views.Children.Contains(pane)) views.Children.Insert(0, pane);
-        host.Close();
+        // A WebView created in the tray can still depend on this native
+        // window after reparenting. Keep it until the player is disposed.
+        host.Hide();
     }
 
     internal void RestoreWindow()
@@ -218,6 +221,8 @@ internal sealed partial class LibraryWindow
     private void DisposeTray()
     {
         ReleasePlaybackHost();
+        playbackHost?.Close();
+        playbackHost = null;
         if (tray != null)
         {
             tray.Visible = false;

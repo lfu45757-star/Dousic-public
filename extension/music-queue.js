@@ -1,5 +1,20 @@
 export const playbackModes = Object.freeze({ sequential: '顺序播放', shuffle: '随机播放', repeat: '单曲循环' });
 
+// One hint per handoff. Looking ahead must not advance the shuffle bag or
+// history. When the final ticks arrive, keep the existing hint but don't
+// start a new navigation too late to benefit the next track.
+export function planHandoff(queue, mode, state, pending) {
+  if (state.phase !== 'playing' || !state.hasPosition || !Number.isFinite(state.duration) ||
+      !Number.isFinite(state.position) || state.position < 1.5) return null;
+  const left = state.duration - state.position;
+  if (left > 12 || state.duration <= 0) return null;
+  // Media clocks can reach the exact duration one tick before "ended".
+  const next = queue.peekNext(state.trackId, mode);
+  if (!next || next.id === state.trackId) return null;
+  if (pending?.requestId === state.requestId && pending.track.id === next.id) return pending;
+  return left >= 4 ? { requestId: state.requestId, track: next } : null;
+}
+
 export function createMusicQueue(items, random = Math.random) {
   const tracks = new Map(items.filter(item => item.kind === 'music').map(item => [item.id, item]));
   const order = [...tracks.keys()];
