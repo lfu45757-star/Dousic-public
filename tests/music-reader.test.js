@@ -31,7 +31,7 @@ function fixture(count, virtual = false) {
     querySelectorAll: key => key.startsWith('[data-e2e="favorite-music-list"]') ? [scope] : [],
     createTreeWalker: () => ({ nextNode: () => null })
   };
-  return { read: createMusicReader(page, location), selected: () => selected, scope, prepend: id => rows.unshift(row(id)) };
+  return { read: createMusicReader(page, location), selected: () => selected, scope, page, prepend: id => rows.unshift(row(id)) };
 }
 
 function collect(read, runId) {
@@ -116,4 +116,49 @@ test('retries the exact Favorites music tab after hydration but never through a 
   verification = true;
   assert.equal(read(options).status, 'verification');
   assert.equal(clicks, 2);
+  const warm = { warmOnly: true, allowOpen: true };
+  assert.equal(read(warm).status, 'verification');
+  verification = false;
+  assert.equal(read(warm).status, 'opening');
+  assert.equal(clicks, 3);
+});
+
+test('tab warmup neither walks the music cards nor moves or plays the list', () => {
+  const { read, scope, selected } = fixture(1200, true);
+  scope.scrollTop = 600;
+  scope.querySelectorAll = () => assert.fail('unexpected row read');
+  const result = read({ warmOnly: true, advance: true, allowOpen: true });
+  assert.equal(result.status, 'music-tab');
+  assert.deepEqual(result.items, []);
+  assert.equal(scope.scrollTop, 600);
+  assert.equal(selected(), undefined);
+});
+
+test('playback lookup distinguishes a loading tail from a stale list', () => {
+  const { read, scope } = fixture(10, true);
+  const lookup = { playback: { id: '99' }, advance: true };
+  assert.equal(read(lookup).loading, false);
+  scope.matches = key => key === '[aria-busy="true"]';
+  assert.equal(read(lookup).loading, true);
+});
+
+test('only cross already scanned continuous cards, never skip an unmounted gap', () => {
+  const { read, scope, page } = fixture(100, true);
+  const lookup = { playback: { title: 'missing', durationSeconds: 31 }, advance: true };
+  let positions = [640, 840, 1040, 1240, 1440, 1640, 1840];
+  page.createTreeWalker = () => {
+    const nodes = positions.map(bottom => ({ nodeValue: '00:30',
+      parentElement: { ...scope, parentElement: scope, getBoundingClientRect: () => ({ bottom }) }
+    }));
+    return { nextNode: () => nodes.shift() };
+  };
+  const first = read(lookup);
+  assert.equal(first.atStart, true);
+  assert.equal(first.durationMarkers, positions.length);
+  assert.equal(scope.scrollTop, 1120);
+  positions = [640, 1700, 2000];
+  assert.equal(read(lookup).atStart, false);
+  assert.equal(scope.scrollTop, 1600);
+  assert.equal(read({ ...lookup, rewind: true, advance: false }).moved, true);
+  assert.equal(scope.scrollTop, 0);
 });

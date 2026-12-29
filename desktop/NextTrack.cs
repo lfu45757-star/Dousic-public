@@ -12,6 +12,7 @@ internal sealed partial class DouyinPane
         public MusicPlayback Target { get; } = target;
         public WebView2CompositionControl View { get; } = new() { IsHitTestVisible = false, Focusable = false };
         public bool Ready { get; set; }
+        public bool Searching { get; set; }
         public CancellationTokenSource Stop { get; } = new();
     }
 
@@ -94,11 +95,12 @@ internal sealed partial class DouyinPane
                         Metrics.Write("prepare ready");
                         return;
                     case "play-search":
+                        work.Searching = true;
                         located = rewind = false;
                         if (result.TryGetProperty("moved", out var moved) && moved.ValueKind == JsonValueKind.True)
                         {
                             idle = 0;
-                            delay = 120;
+                            delay = 85;
                         }
                         else if (++idle >= 5) return;
                         break;
@@ -116,9 +118,13 @@ internal sealed partial class DouyinPane
         }
     }
 
-    private bool AdoptPrepared(MusicPlayback next)
+    private bool AdoptPrepared(MusicPlayback next, out bool located)
     {
-        if (pending is not { Ready: true } work || !next.Automatic || playerState.Phase != "ended" ||
+        located = false;
+        // A partial search is useful only after a natural end. A manual skip
+        // may take a fully verified standby for the exact same queue target.
+        if (pending is not { } work ||
+            (!work.Ready && !(work.Searching && next.Automatic && playerState.Phase == "ended")) ||
             work.Target.RequestId != playerMusic?.RequestId || work.Target.Id != next.Id ||
             work.Target.Title != next.Title || work.Target.Author != next.Author ||
             work.Target.DurationSeconds != next.DurationSeconds ||
@@ -127,7 +133,9 @@ internal sealed partial class DouyinPane
 
         // Do not reuse a cached click point. PlayMusicAsync reads the live card
         // and checks the control again before unmuting the promoted view.
+        located = work.Ready;
         pending = null;
+        work.Stop.Cancel();
         work.Stop.Dispose();
         var previous = browser;
         browser = work.View;
@@ -136,7 +144,7 @@ internal sealed partial class DouyinPane
         refreshPending = navigationFailed = false;
         browserHost.Children.Remove(previous);
         previous.Dispose();
-        Metrics.Write("prepare adopted");
+        Metrics.Write(located ? "prepare adopted" : "prepare continued");
         return true;
     }
 }

@@ -1,4 +1,4 @@
-// Runs on the visible, first-party Favorites page after the user starts a sync.
+// Runs on the rendered first-party Favorites page for tab warmup, lookup or sync.
 // No requests, credentials or page state outside the visible DOM are used.
 // One instance per document. A new sync never inherits the previous scroll
 // position or deduplication set. Playback always rechecks the live DOM.
@@ -134,7 +134,7 @@ export function readMusicStep(options = {}, page = document, location = window.l
   }
   if (!collectionTab(current) && !favoriteTab && !musicTab && !knownMusicScope && !renderedWorks) {
     const candidates = controls.filter(node => isFavorites(node) && node.matches('[role="tab"],[aria-controls],a[href*="showTab="]'));
-    if (options.allowFavorites && candidates.length === 1 && choose(candidates[0])) return empty('opening-favorites');
+    if (!options.warmOnly && options.allowFavorites && candidates.length === 1 && choose(candidates[0])) return empty('opening-favorites');
     return empty('not-favorites');
   }
   const tabPanels = musicTab && musicTab.id
@@ -159,6 +159,8 @@ export function readMusicStep(options = {}, page = document, location = window.l
     if (!musicTab && musicTabs.length === 1 && options.allowOpen && choose(musicTabs[0])) return empty('opening');
     return empty(musicTab ? 'unreadable' : 'no-tab');
   }
+  // Warming the verified tab must not read tracks, scroll, play or save anything.
+  if (options.warmOnly) return empty('music-tab');
   function inMusicArea(node) {
     if (narrow?.contains(node)) return true;
     if (!canExpand || !node || boundary.contains(node)) return false;
@@ -498,7 +500,7 @@ export function readMusicStep(options = {}, page = document, location = window.l
   if (!first) return { ...empty('no-links'), durationMarkers: timeNodes.length,
     narrowMarkers: timeNodes.filter(({ parent }) => narrow?.contains(parent)).length, scannedAfterCategory: canExpand };
 
-  let moved = false;
+  let moved = false, atStart = false;
   const more = Boolean(scan && found.length > 256);
   if ((options.advance && !more) || options.rewind) {
     let scroll = page.scrollingElement;
@@ -509,17 +511,38 @@ export function readMusicStep(options = {}, page = document, location = window.l
         break;
       }
     }
+    atStart = Boolean(scroll && scroll.scrollTop <= 4);
     if (scroll && options.rewind && scroll.scrollTop > 4) {
       scroll.scrollTop = 0;
       if (!playback) return { ...empty('rewound'), moved: true };
       moved = true;
     } else if (options.advance && scroll && scroll.scrollTop + scroll.clientHeight + 4 < scroll.scrollHeight) {
       const before = scroll.scrollTop;
-      scroll.scrollTop = Math.min(scroll.scrollHeight - scroll.clientHeight, before + Math.max(120, scroll.clientHeight * 0.8));
+      const height = scroll.clientHeight;
+      let step = Math.max(120, height * 0.8);
+      // A retained list can expose many screens of cards we've just checked.
+      // Walk only contiguous rendered duration markers, leaving overlap.
+      // Virtual gaps, ID-only lookup and library sync keep normal steps.
+      if (playback && !numericPlayback && timeNodes.length > 1) {
+        const edge = scroll === page.scrollingElement ? height : scroll.getBoundingClientRect().bottom;
+        let reach = edge;
+        for (const { parent } of timeNodes) {
+          if (!scroll.contains(parent)) continue;
+          const bottom = parent.getBoundingClientRect().bottom;
+          if (bottom <= reach) continue;
+          if (!Number.isFinite(bottom) || bottom - reach > height * 0.55) break;
+          reach = bottom;
+          if (reach - edge >= 5 * height) break;
+        }
+        step = Math.max(step, Math.min(5 * height, reach - edge - height * 0.2));
+      }
+      scroll.scrollTop = Math.min(scroll.scrollHeight - height, before + step);
       moved = scroll.scrollTop > before;
     }
   }
-  if (playback) return { ...empty('play-search'), moved };
+  if (playback) return { ...empty('play-search'), moved, atStart, durationMarkers: timeNodes.length,
+    loading: !moved && (scope.matches('[aria-busy="true"]') ||
+      [...scope.querySelectorAll('[aria-busy="true"],[role="progressbar"]')].some(visible)) };
   // Drain the current DOM in bounded messages before advancing the scroll.
   const batch = more ? found.slice(0, 256) : found;
   if (scan) for (const [key] of batch) scan.sent.add(key);

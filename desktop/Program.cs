@@ -1016,6 +1016,9 @@ internal sealed partial class DouyinPane : ContentControl, IDisposable
     private CancellationTokenSource? playbackWatch;
     private string? playbackSource;
     private MusicPlayback? playerMusic;
+    // A request still searching for a row has not dispatched any media click.
+    // Only retire the request actually armed in this document.
+    private string? armedRequest;
     private TrackCover? playerCover;
     private PlayerState playerState = new("idle");
     private bool loginWatchInBackground;
@@ -1117,7 +1120,11 @@ internal sealed partial class DouyinPane : ContentControl, IDisposable
         };
         core.ContentLoading += (_, e) =>
         {
-            if (browser == view && currentNavigation == e.NavigationId) refreshPending = false;
+            if (browser == view && currentNavigation == e.NavigationId)
+            {
+                refreshPending = false;
+                armedRequest = null;
+            }
         };
         core.NavigationCompleted += (_, e) =>
         {
@@ -1412,8 +1419,9 @@ internal sealed partial class DouyinPane : ContentControl, IDisposable
     {
         if (closed || !MusicMode || IsSyncActive) return;
         ReturnToLibrary();
-        var prepared = AdoptPrepared(track);
-        var previous = prepared ? null : playerMusic;
+        var prepared = AdoptPrepared(track, out var located);
+        var previous = prepared ? null : armedRequest;
+        if (prepared) armedRequest = null;
         CancelPlayerJobs();
         playerMusic = track;
         playerCover = null;
@@ -1427,11 +1435,13 @@ internal sealed partial class DouyinPane : ContentControl, IDisposable
         var primed = false;
         var rewound = false;
         var searchingFromCurrent = false;
-        var highlighted = prepared;
+        var highlighted = located;
         var relocated = false;
         var reloaded = false;
-        var consecutiveBlank = 0;
+        var consecutiveEmpty = 0;
         var idleRounds = 0;
+        var checkedStart = false;
+        var advances = 0;
         try
         {
             for (var wait = 0; wait < 16 && browser.CoreWebView2 is null; wait++) await Task.Delay(400, token);
@@ -1445,7 +1455,8 @@ internal sealed partial class DouyinPane : ContentControl, IDisposable
                     return false;
                 reloaded = true;
                 openedFavorites = primed = rewound = highlighted = relocated = searchingFromCurrent = false;
-                consecutiveBlank = idleRounds = musicAttempts = 0;
+                checkedStart = false;
+                advances = consecutiveEmpty = idleRounds = musicAttempts = 0;
                 Metrics.Write("lookup-retry " + reason);
                 ReportPlayer(new("opening", track.Title, "正在重新载入收藏列表并定位歌曲…", Duration: track.DurationSeconds));
                 refreshPending = true;
@@ -1458,33 +1469,36 @@ internal sealed partial class DouyinPane : ContentControl, IDisposable
             {
                 try
                 {
-                    searchingFromCurrent = await core.ExecuteScriptAsync("window.__dousicPlayback?.retire(" + JsonSerializer.Serialize(previous.RequestId) + ")")
+                    searchingFromCurrent = await core.ExecuteScriptAsync("window.__dousicPlayback?.retire(" + JsonSerializer.Serialize(previous) + ")")
                         .WaitAsync(TimeSpan.FromSeconds(3), token) == "true";
                 }
                 catch (TimeoutException) { }
             }
             token.ThrowIfCancellationRequested();
-            if (!IsProfilePage(core.Source) || (previous is not null && !searchingFromCurrent))
+            if (searchingFromCurrent) armedRequest = null;
+            if (!refreshPending && (!IsProfilePage(core.Source) || (previous is not null && !searchingFromCurrent)))
             {
                 refreshPending = true;
                 core.Navigate(favorites);
             }
-            var reuseClock = Stopwatch.StartNew();
-            var checkedStart = false;
+            var blankClock = new Stopwatch();
+            var loadingClock = new Stopwatch();
+            var retryTab = Stopwatch.StartNew();
+            var checkedTab = false;
             rewound = prepared || searchingFromCurrent;
-            var delay = rewound ? 0 : 250;
+            var delay = 0;
             while (!closed)
             {
                 await Task.Delay(delay, token);
-                delay = 650;
-                if (refreshPending) continue;
+                delay = 150;
+                if (refreshPending) { blankClock.Reset(); continue; }
                 if (!IsFirstPartyPage(core.Source)) continue;
                 var source = core.Source;
                 var args = JsonSerializer.Serialize(new
                 {
                     playback = TrackQuery(track),
                     highlight = !highlighted, rewind = !rewound, advance = rewound,
-                    allowFavorites = !openedFavorites, allowOpen = musicAttempts < 4, prime = !primed
+                    allowFavorites = !openedFavorites, allowOpen = musicAttempts < 4 && (!checkedTab || retryTab.ElapsedMilliseconds >= 1100), prime = !primed
                 });
                 var raw = await core.ExecuteScriptAsync(InvokeReader(args)).WaitAsync(TimeSpan.FromSeconds(10), token);
                 token.ThrowIfCancellationRequested();
@@ -1494,8 +1508,11 @@ internal sealed partial class DouyinPane : ContentControl, IDisposable
                 var state = ReadText(result, "status");
                 if (state is "opening-favorites" or "play-located" or "play-control" or "priming" or "opening")
                     Metrics.Write("lookup " + state);
+                if (state is not ("no-tab" or "not-favorites" or "unreadable" or "no-links")) blankClock.Reset();
+                if (state != "empty") consecutiveEmpty = 0;
                 if (state == "opening-favorites") { openedFavorites = true; continue; }
-                if (state == "opening") { musicAttempts++; delay = 1_250; consecutiveBlank = 0; continue; }
+                // Check for rows promptly, but don't click the tab on every poll.
+                if (state == "opening") { musicAttempts++; checkedTab = true; retryTab.Restart(); continue; }
                 if (state == "priming") { primed = true; continue; }
                 if (source != core.Source) continue;
                 if (state is "needs-login" or "verification")
@@ -1518,6 +1535,7 @@ internal sealed partial class DouyinPane : ContentControl, IDisposable
                     double.IsFinite(x) && double.IsFinite(y) && x is >= 0 and < 16384 && y is >= 0 and < 16384)
                 {
                     playerCover = ReadCover(result);
+                    armedRequest = track.RequestId;
                     await core.ExecuteScriptAsync("window.__dousicPlayback?.arm(" + JsonSerializer.Serialize(source) + "," + JsonSerializer.Serialize(track.RequestId) + "," + track.DurationSeconds + "," + (track.Automatic ? "true" : "false") + ")")
                         .WaitAsync(TimeSpan.FromSeconds(5), token);
                     token.ThrowIfCancellationRequested();
@@ -1532,21 +1550,34 @@ internal sealed partial class DouyinPane : ContentControl, IDisposable
                 }
                 if (state == "empty")
                 {
-                    if (++consecutiveBlank < 3 || RetryLookup("empty")) continue;
+                    delay = 650;
+                    if (++consecutiveEmpty < 3 || RetryLookup("empty")) continue;
                     ReportPlayer(new("failed", track.Title, "在线收藏列表为空，找不到该歌曲。"));
                     return;
                 }
                 if (state == "play-search")
                 {
-                    consecutiveBlank = 0;
                     var moved = result.TryGetProperty("moved", out var scroll) && scroll.ValueKind == JsonValueKind.True;
                     rewound = true;
                     highlighted = false;
-                    idleRounds = moved ? 0 : idleRounds + 1;
-                    if (moved) delay = 170;
+                    // Time spent advancing a large virtual list is not a stale page.
+                    // Only rewind or refresh after the list actually stops moving.
+                    if (result.TryGetProperty("atStart", out var start) && start.ValueKind == JsonValueKind.True)
+                        checkedStart = true;
+                    if (moved) { advances++; idleRounds = 0; loadingClock.Reset(); delay = 85; continue; }
+                    if (result.TryGetProperty("loading", out var loading) && loading.ValueKind == JsonValueKind.True)
+                    {
+                        if (!loadingClock.IsRunning) loadingClock.Start();
+                        if (loadingClock.ElapsedMilliseconds < 4000) { delay = 320; continue; }
+                    }
+                    else loadingClock.Reset();
+                    idleRounds++;
+                    var markers = result.TryGetProperty("durationMarkers", out var count) && count.TryGetInt32(out var n) ? n : 0;
+                    if (idleRounds == 1) Metrics.Write($"lookup idle moves={advances} start={checkedStart} markers={markers}");
+                    delay = idleRounds switch { 1 => 150, 2 => 350, _ => 650 };
                     // Virtual lists may hide earlier rows. Check the beginning
                     // before deciding the document is stale (shuffle / previous).
-                    if (searchingFromCurrent && !checkedStart && (idleRounds >= 2 || reuseClock.ElapsedMilliseconds > 1600))
+                    if ((searchingFromCurrent || prepared) && !checkedStart && idleRounds >= 4)
                     {
                         checkedStart = true;
                         rewound = false;
@@ -1554,14 +1585,32 @@ internal sealed partial class DouyinPane : ContentControl, IDisposable
                         delay = 100;
                         continue;
                     }
-                    if (searchingFromCurrent && checkedStart && (idleRounds >= 2 || reuseClock.ElapsedMilliseconds > 3200)
+                    // A long pass from the beginning that settles at the tail is
+                    // not an empty/stale view. Allow lazy rows to arrive, but do
+                    // not download and traverse the entire list a second time.
+                    if (checkedStart && (advances >= 8 || markers >= 48))
+                    {
+                        if (idleRounds >= 6) break;
+                        continue;
+                    }
+                    if (searchingFromCurrent && checkedStart && idleRounds >= 4
                         && RetryLookup("stale")) continue;
                     if (idleRounds >= 5 && !RetryLookup("miss")) break;
                 }
                 if (state is "no-tab" or "not-favorites" or "unreadable" or "no-links")
                 {
-                    if (++consecutiveBlank >= (searchingFromCurrent ? 2 : 5) && RetryLookup("blank")) continue;
-                    ReportPlayer(new("opening", track.Title, "正在等待抖音收藏列表载入后定位歌曲…", Duration: track.DurationSeconds));
+                    if (!blankClock.IsRunning)
+                    {
+                        blankClock.Start();
+                        Metrics.Write("lookup " + state);
+                        ReportPlayer(new("opening", track.Title, "正在载入收藏音乐…", Duration: track.DurationSeconds));
+                    }
+                    if (blankClock.ElapsedMilliseconds >= (searchingFromCurrent ? 1450 : 3600) && RetryLookup("blank"))
+                    {
+                        blankClock.Reset();
+                        continue;
+                    }
+                    if (blankClock.ElapsedMilliseconds > 1000) delay = reloaded ? 500 : 300;
                 }
             }
             if (!closed && playbackSearch == job) ReportPlayer(new("failed", track.Title, "在当前抖音收藏列表未找到该歌曲，可重新同步后再试。"));
@@ -1597,6 +1646,37 @@ internal sealed partial class DouyinPane : ContentControl, IDisposable
         job?.Cancel();
     }
 
+    // Reuse the existing verified session. This bounded pass only opens the Music
+    // tab; it never starts a sync or requests playback. StopLoginWatch cancels it.
+    private async Task WarmMusicTabAsync(CoreWebView2 core, CancellationToken token)
+    {
+        var elapsed = Stopwatch.StartNew();
+        long nextClick = 0;
+        int attempts = 0;
+        while (!closed && !IsPageShown && !IsSyncActive && playerMusic is null && elapsed.ElapsedMilliseconds < 6500)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!IsProfilePage(core.Source) || refreshPending) return;
+            var args = JsonSerializer.Serialize(new { warmOnly = true, allowOpen = attempts < 3 && elapsed.ElapsedMilliseconds >= nextClick });
+            var raw = await core.ExecuteScriptAsync(InvokeReader(args)).WaitAsync(TimeSpan.FromSeconds(2), token);
+            token.ThrowIfCancellationRequested();
+            using var result = JsonDocument.Parse(raw);
+            if (result.RootElement.ValueKind != JsonValueKind.Object) return;
+            switch (ReadText(result.RootElement, "status"))
+            {
+                case "music-tab": Metrics.Write("warm music-tab"); return;
+                case "opening":
+                    attempts++;
+                    nextClick = elapsed.ElapsedMilliseconds + 1100;
+                    Metrics.Write("warm opening");
+                    break;
+                case "no-tab" or "not-favorites" or "unreadable": break;
+                default: return;
+            }
+            await Task.Delay(300, token);
+        }
+    }
+
     private async Task WatchLoginAsync(CancellationTokenSource job, bool background)
     {
         var token = job.Token;
@@ -1617,7 +1697,15 @@ internal sealed partial class DouyinPane : ContentControl, IDisposable
                 if (state is not ("signed-in" or "needs-login" or "verification") || previous == state) continue;
                 previous = state;
                 reportLogin(state);
-                if (background) return;
+                if (background)
+                {
+                    if (state == "signed-in" && !smokeFixture)
+                    {
+                        try { await WarmMusicTabAsync(core, token); }
+                        catch (Exception) { /* Optional: never invalidate an already verified login. */ }
+                    }
+                    return;
+                }
                 status.Text = state switch
                 {
                     "signed-in" => "已核验当前抖音会话。点击「返回收藏库」后，再点击「同步收藏音乐」。",

@@ -85,3 +85,14 @@ test('preview reserves the same shuffle choice and previous/next traverse the ac
   assert.equal(queue.next(tracks[0].id, 'shuffle'), planned);
   assert.equal(queue.next('3', 'repeat', true), tracks[3]);
 });
+
+test('a buffer stall keeps only the current prepared target, never starts a fresh one', () => {
+  const queue = createMusicQueue(tracks);
+  const pending = planHandoff(queue, 'sequential', nearingEnd);
+  const stall = { ...nearingEnd, phase: 'buffering' };
+  assert.equal(planHandoff(queue, 'sequential', stall, pending), pending);
+  assert.equal(planHandoff(queue, 'sequential', stall), null);
+  assert.equal(planHandoff(queue, 'sequential', { ...stall, requestId: 'new' }, pending), null);
+  assert.equal(planHandoff(queue, 'repeat', stall, pending), null);
+  assert.equal(planHandoff(queue, 'sequential', { ...stall, position: 1 }, pending), null);
+});
