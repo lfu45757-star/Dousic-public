@@ -161,10 +161,17 @@ export function readMusicStep(options = {}, page = document, location = window.l
   }
   // Warming the verified tab must not read tracks, scroll, play or save anything.
   if (options.warmOnly) return empty('music-tab');
+  const retained = canExpand && (strip?.active || musicTab) ? retainedMusicList(boundary, scope) : null;
+  if (options.warmRows) {
+    const count = retained && visible(retained) ? warmMusicRows(retained, options.warmRows) : 0;
+    return { ...empty('warm-rows'), count };
+  }
+  const chipBounds = canExpand ? visualRect(boundary) : null;
   function inMusicArea(node) {
     if (narrow?.contains(node)) return true;
     if (!canExpand || !node || boundary.contains(node)) return false;
-    const chip = visualRect(boundary);
+    if (retained?.contains(node)) return true;
+    const chip = chipBounds;
     const box = visualRect(node);
     return Boolean(boundary.compareDocumentPosition(node) & 4) && box.top >= chip.bottom - 6 && box.right > chip.left + 15;
   }
@@ -176,9 +183,7 @@ export function readMusicStep(options = {}, page = document, location = window.l
   const playback = options.playback;
   const numericPlayback = typeof playback?.id === 'string' && /^\d{1,30}$/.test(playback.id);
   const playRows = new Set();
-  const sameCard = (title, author, seconds) => playback && !numericPlayback &&
-    clean(title).normalize('NFC') === clean(playback.title).normalize('NFC') &&
-    clean(author).normalize('NFC') === clean(playback.author).normalize('NFC') && seconds === playback.durationSeconds;
+
   function rememberPlayRow(row) {
     for (const previous of playRows) {
       if (previous.contains(row)) return;
@@ -392,7 +397,7 @@ export function readMusicStep(options = {}, page = document, location = window.l
           recognized.durationSeconds ??= seconds;
           if (!recognized.coverUrl || (recognized.coverWidth || 0) < (cover.metadata.coverWidth || 0)) Object.assign(recognized, cover.metadata);
           if (numericPlayback && ids[0] === playback.id) rememberPlayRow(row);
-          if (sameCard(recognized.title, recognized.author, seconds)) rememberPlayRow(row);
+          if (matchesMusicCard(playback, recognized.title, recognized.author, seconds, recognized)) rememberPlayRow(row);
           break;
         }
         const labels = labelsIn(row, marker);
@@ -407,7 +412,7 @@ export function readMusicStep(options = {}, page = document, location = window.l
         if (scan) scan.cards.set(row, { seconds, text: row.textContent, key });
         if (!scan?.sent.has(key) && !cardItems.has(key)) cardItems.set(key, { kind: 'music', identity: 'visible-card', title, author,
           durationSeconds: seconds, ...cover.metadata });
-        if (sameCard(title, author, seconds)) rememberPlayRow(row);
+        if (matchesMusicCard(playback, title, author, seconds, cover.metadata)) rememberPlayRow(row);
         break;
       }
     }
@@ -549,4 +554,53 @@ export function readMusicStep(options = {}, page = document, location = window.l
   const loading = !more && !moved && !batch.length && (scope.matches('[aria-busy="true"]') ||
     [...scope.querySelectorAll('[aria-busy="true"],[role="progressbar"]')].some(visible));
   return { status: 'ready', items: batch.map(([, item]) => item), moved, more, loading };
+}
+
+// Only a legacy @creator label and the site's full original-sound label
+// are interchangeable. Never match arbitrary prefixes or a cover by itself.
+export function matchesMusicCard(target, title, author, seconds, cover) {
+  const normalized = value => (value || '').replace(/[\u200b\ufeff]/g, '').replace(/\s+/gu, ' ').trim().normalize('NFC');
+  if (!target || /^\d{1,30}$/.test(target.id) || seconds !== target.durationSeconds ||
+      normalized(author) !== normalized(target.author)) return false;
+  const saved = normalized(target.title);
+  const live = normalized(title);
+  if (saved === live) return true;
+  const short = '@' + normalized(author);
+  const full = label => label === short + '创作的原声' || label === short + ' 创作的原声';
+  if (!author || !((saved === short && full(live)) || (live === short && full(saved)))) return false;
+  const key = target.coverKey;
+  if (!key || !key.startsWith('/') || key.length < 12) return false;
+  return [cover?.coverUrl, cover?.coverFallbackUrl].some(url => {
+    if (!url) return false;
+    try { return new URL(url).pathname.split('~')[0] === key; }
+    catch { return false; }
+  });
+}
+
+// A sticky category bar can cover earlier rows without unmounting them.
+// Only extend the search to the same list in the active category's section.
+export function retainedMusicList(boundary, scope) {
+  for (let section = boundary.parentElement, depth = 0; section && depth < 8 && section !== scope;
+       section = section.parentElement, depth++) {
+    const lists = [...section.querySelectorAll('ul')].filter(list =>
+      !boundary.contains(list) && !list.contains(boundary) && (boundary.compareDocumentPosition(list) & 4) &&
+      !list.parentElement.closest('ul') &&
+      !list.closest('header,footer,nav,aside,dialog,[role="dialog"],[data-e2e*="recommend"]') &&
+      list.querySelector(':scope > li'));
+    if (lists.length) return lists.length === 1 ? lists[0] : null;
+  }
+  return null;
+}
+
+// Move only to an existing row, never to an assumed song index. A virtual
+// list that recycles the same number of rows is stopped by the host.
+export function warmMusicRows(list, limit) {
+  const count = list.childElementCount;
+  if (!count || !Number.isInteger(limit) || limit < 1) return 0;
+  const last = list.lastElementChild;
+  if (!last?.matches('li') || !last.querySelector('img,video[poster],[data-e2e="music-cover"]') ||
+      !/\b\d{1,3}[:：][0-5]\d\b/u.test(last.textContent)) return 0;
+  if (count < Math.min(limit, 320))
+    last.scrollIntoView({ block: 'end', inline: 'nearest', behavior: 'instant' });
+  return count;
 }

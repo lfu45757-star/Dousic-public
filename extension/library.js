@@ -223,7 +223,11 @@ function renderPlayer() {
 }
 
 function playbackMessage(type, item, requestId, automatic = false) {
-  return { type, requestId, id: item.id, title: item.title, author: item.author, durationSeconds: item.durationSeconds || 0, automatic };
+  // Never pass CDN signatures, hostnames or query strings into the lookup.
+  const cover = item.id.startsWith('card:') && item.title.startsWith('@') && musicCover(item).coverUrl;
+  const coverKey = cover ? new URL(cover).pathname.split('~')[0] : undefined;
+  return { type, requestId, id: item.id, title: item.title, author: item.author, durationSeconds: item.durationSeconds || 0,
+    automatic, coverKey: coverKey?.length <= 512 ? coverKey : undefined };
 }
 
 let handoff = null;

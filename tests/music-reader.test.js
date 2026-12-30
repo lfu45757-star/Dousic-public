@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createMusicReader } from '../extension/music-page.js';
+import { createMusicReader, matchesMusicCard, retainedMusicList, warmMusicRows } from '../extension/music-page.js';
 
 const location = { href: 'https://www.douyin.com/user/self' };
 
@@ -161,4 +161,56 @@ test('only cross already scanned continuous cards, never skip an unmounted gap',
   assert.equal(scope.scrollTop, 1600);
   assert.equal(read({ ...lookup, rewind: true, advance: false }).moved, true);
   assert.equal(scope.scrollTop, 0);
+});
+
+const legacy = { id: 'card:legacy', title: '@演示歌手', author: '演示歌手', durationSeconds: 35, coverKey: '/cover/record-12345' };
+const art = { coverUrl: 'https://example.douyinpic.com/cover/record-12345~size.jpg?variant=small' };
+
+test('legacy creator titles accept both suffix layouts with the same art, author and duration', () => {
+  for (const label of ['@演示歌手 创作的原声', '@演示歌手创作的原声']) {
+    assert.equal(matchesMusicCard(legacy, label, legacy.author, 35, art), true);
+    assert.equal(matchesMusicCard({ ...legacy, title: label }, legacy.title, legacy.author, 35, art), true);
+  }
+  assert.equal(matchesMusicCard(legacy, legacy.title, legacy.author, 35), true);
+});
+
+test('unrelated songs, changed author, absent or wrong cover and numeric IDs cannot use the alias', () => {
+  const title = '@演示歌手 创作的原声';
+  assert.equal(matchesMusicCard(legacy, title, '另一位作者', 35, art), false);
+  assert.equal(matchesMusicCard(legacy, title, legacy.author, 34, art), false);
+  assert.equal(matchesMusicCard(legacy, title, legacy.author, 35, {}), false);
+  assert.equal(matchesMusicCard(legacy, title, legacy.author, 35, { coverUrl: art.coverUrl.replace('12345', '12346') }), false);
+  assert.equal(matchesMusicCard(legacy, title + ' Remix', legacy.author, 35, art), false);
+  assert.equal(matchesMusicCard({ ...legacy, id: '123' }, title, legacy.author, 35, art), false);
+});
+
+test('the sticky tab may sit six levels below the list section; ignore nested action lists', () => {
+  const outer = { parentElement: { closest: () => null }, contains: () => false, closest: () => null, querySelector: () => ({}) };
+  const nested = { ...outer, parentElement: { closest: () => outer } };
+  const lists = [outer, nested];
+  const scope = {};
+  let section = { parentElement: scope, querySelectorAll: () => lists };
+  for (let i = 0; i < 5; i++) section = { parentElement: section, querySelectorAll: () => [] };
+  const tab = { parentElement: section, contains: () => false, compareDocumentPosition: () => 4 };
+  assert.equal(retainedMusicList(tab, scope), outer);
+  lists.push({ ...outer });
+  assert.equal(retainedMusicList(tab, scope), null);
+  lists.pop();
+  tab.compareDocumentPosition = () => 2;
+  assert.equal(retainedMusicList(tab, scope), null);
+});
+
+test('idle warmup only scrolls to a real music card and stops at the cap', () => {
+  let moved = 0;
+  const row = { textContent: '示例 01:30', matches: q => q === 'li', querySelector: () => ({}),
+    scrollIntoView: () => moved++, click: () => assert.fail('warmup must not click') };
+  const list = { childElementCount: 18, lastElementChild: row };
+  assert.equal(warmMusicRows(list, 100), 18);
+  assert.equal(moved, 1);
+  list.childElementCount = 320;
+  assert.equal(warmMusicRows(list, 1000), 320);
+  row.textContent = '更多作品';
+  list.childElementCount = 12;
+  assert.equal(warmMusicRows(list, 90), 0);
+  assert.equal(moved, 1);
 });

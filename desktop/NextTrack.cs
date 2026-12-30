@@ -127,7 +127,7 @@ internal sealed partial class DouyinPane
             (!work.Ready && !(work.Searching && next.Automatic && playerState.Phase == "ended")) ||
             work.Target.RequestId != playerMusic?.RequestId || work.Target.Id != next.Id ||
             work.Target.Title != next.Title || work.Target.Author != next.Author ||
-            work.Target.DurationSeconds != next.DurationSeconds ||
+            work.Target.DurationSeconds != next.DurationSeconds || work.Target.CoverKey != next.CoverKey ||
             work.View.CoreWebView2 is not { } core || !IsProfilePage(core.Source) || core.IsDocumentPlayingAudio)
             return false;
 

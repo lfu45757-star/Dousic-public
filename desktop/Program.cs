@@ -44,7 +44,7 @@ internal sealed record PlayerCommand(string Type, string RequestId, double Posit
     }
 }
 
-internal sealed record MusicPlayback(string Id, string Title, string Author, int DurationSeconds, string RequestId, bool Automatic = false)
+internal sealed record MusicPlayback(string Id, string Title, string Author, int DurationSeconds, string RequestId, bool Automatic = false, string? CoverKey = null)
 {
     internal static MusicPlayback? Parse(string json, string type = "play-douyin-music")
     {
@@ -62,7 +62,8 @@ internal sealed record MusicPlayback(string Id, string Title, string Author, int
             if (title.Length > 1_000 || author.Length > 150 || duration is < 0 or > 359_999) return null;
             if (id.StartsWith("card:", StringComparison.Ordinal) && (string.IsNullOrWhiteSpace(title) || string.IsNullOrWhiteSpace(author) || duration == 0)) return null;
             return new MusicPlayback(id, title, author, duration, requestId,
-                obj.TryGetProperty("automatic", out var automatic) && automatic.ValueKind == JsonValueKind.True);
+                obj.TryGetProperty("automatic", out var automatic) && automatic.ValueKind == JsonValueKind.True,
+                Get("coverKey") is { Length: >= 12 and <= 512 } key && Regex.IsMatch(key, @"^/[a-zA-Z0-9%_./-]+$") ? key : null);
         }
         catch (JsonException) { return null; }
         catch (InvalidOperationException) { return null; }
@@ -103,6 +104,7 @@ internal sealed partial class LibraryWindow : Window
     private readonly bool smoke;
     private bool testSamePageRecovery;
     private DouyinPane? douyin;
+    private int warmTarget;
     private MusicProgress? lastProgress;
     private PlayerState lastPlayer = new("idle");
     private string currentPlaybackRequest = "";
@@ -188,6 +190,11 @@ internal sealed partial class LibraryWindow : Window
                     Regex.IsMatch(message, "^\\x22library-counts:[0-9,]{3,40}\\x22$"))
                 {
                     Metrics.Write(message.Trim('"'));
+                    if (int.TryParse(message.Split(':')[1].Split(',')[0], out var count))
+                    {
+                        warmTarget = count >= 60 ? Math.Min(count, 320) : 0;
+                        if (douyin is not null) douyin.WarmTarget = warmTarget;
+                    }
                     return;
                 }
                 if (message == "\"get-douyin-music-progress\"")
@@ -313,6 +320,7 @@ internal sealed partial class LibraryWindow : Window
                 library.Visibility = active ? Visibility.Hidden : Visibility.Visible;
                 if (!active) library.Focus();
             });
+        pane.WarmTarget = warmTarget;
         douyin = pane;
         views.Children.Insert(0, pane);
         if (!startMusic && reveal) pane.ShowPage();
@@ -1033,6 +1041,7 @@ internal sealed partial class DouyinPane : ContentControl, IDisposable
     private bool smokeFixture;
     private bool busy;
     internal bool MusicMode { get; }
+    internal int WarmTarget { get; set; }
     internal bool IsSyncActive => musicSync is not null;
     internal bool IsPageShown { get; private set; }
 
@@ -1251,7 +1260,7 @@ internal sealed partial class DouyinPane : ContentControl, IDisposable
 
     private static string InvokeReader(string options) => "window.__dousicReadMusic?.(" + options + ")";
 
-    private static object TrackQuery(MusicPlayback track) => new { id = track.Id, title = track.Title, author = track.Author, durationSeconds = track.DurationSeconds };
+    private static object TrackQuery(MusicPlayback track) => new { id = track.Id, title = track.Title, author = track.Author, durationSeconds = track.DurationSeconds, coverKey = track.CoverKey };
 
     private void ReportPlayer(PlayerState state)
     {
@@ -1541,7 +1550,7 @@ internal sealed partial class DouyinPane : ContentControl, IDisposable
                     token.ThrowIfCancellationRequested();
                     if (source != core.Source || IsPageShown) continue;
                     core.IsMuted = false;
-                    ReportPlayer(new("opening", track.Title, "正在等待网页确认播放…", Duration: track.DurationSeconds));
+                    ReportPlayer(new("opening", track.Title, "已定位歌曲，正在等待网页播放…", Duration: track.DurationSeconds));
                     StartPlayerWatch(core, track, source);
                     await core.CallDevToolsProtocolMethodAsync("Input.dispatchMouseEvent", JsonSerializer.Serialize(new { type = "mousePressed", x, y, button = "left", buttons = 1, clickCount = 1 }));
                     await core.CallDevToolsProtocolMethodAsync("Input.dispatchMouseEvent", JsonSerializer.Serialize(new { type = "mouseReleased", x, y, button = "left", buttons = 0, clickCount = 1 }));
@@ -1574,7 +1583,7 @@ internal sealed partial class DouyinPane : ContentControl, IDisposable
                     idleRounds++;
                     var markers = result.TryGetProperty("durationMarkers", out var count) && count.TryGetInt32(out var n) ? n : 0;
                     if (idleRounds == 1) Metrics.Write($"lookup idle moves={advances} start={checkedStart} markers={markers}");
-                    delay = idleRounds switch { 1 => 150, 2 => 350, _ => 650 };
+                    delay = idleRounds switch { 1 => 110, 2 => 220, 3 => 450, _ => 650 };
                     // Virtual lists may hide earlier rows. Check the beginning
                     // before deciding the document is stale (shuffle / previous).
                     if ((searchingFromCurrent || prepared) && !checkedStart && idleRounds >= 4)
@@ -1613,7 +1622,7 @@ internal sealed partial class DouyinPane : ContentControl, IDisposable
                     if (blankClock.ElapsedMilliseconds > 1000) delay = reloaded ? 500 : 300;
                 }
             }
-            if (!closed && playbackSearch == job) ReportPlayer(new("failed", track.Title, "在当前抖音收藏列表未找到该歌曲，可重新同步后再试。"));
+            if (!closed && playbackSearch == job) ReportPlayer(new("failed", track.Title, "当前抖音页面没有匹配的歌曲，本地收藏已保留。请确认仍在「收藏 → 音乐」中。"));
         }
         catch (OperationCanceledException)
         {
@@ -1646,8 +1655,35 @@ internal sealed partial class DouyinPane : ContentControl, IDisposable
         job?.Cancel();
     }
 
-    // Reuse the existing verified session. This bounded pass only opens the Music
-    // tab; it never starts a sync or requests playback. StopLoginWatch cancels it.
+    // Use only the existing view. A rendered, growing list can load another
+    // page while idle. Never start a sync or play anything during warmup.
+    private async Task WarmRowsAsync(CoreWebView2 core, CancellationToken token)
+    {
+        if (WarmTarget == 0) return;
+        var clock = Stopwatch.StartNew();
+        int peak = 0, stalls = 0;
+        while (clock.ElapsedMilliseconds < 11000 && stalls < 7)
+        {
+            await Task.Delay(stalls < 2 ? 240 : 420, token);
+            if (closed || IsPageShown || IsSyncActive || playerMusic is not null || refreshPending ||
+                WarmTarget == 0 || !IsProfilePage(core.Source) || core.IsDocumentPlayingAudio) return;
+            var memory = GC.GetGCMemoryInfo();
+            if (memory.HighMemoryLoadThresholdBytes > 0 &&
+                memory.MemoryLoadBytes + 512L * 1024 * 1024 >= memory.HighMemoryLoadThresholdBytes) return;
+            var args = JsonSerializer.Serialize(new { warmRows = WarmTarget });
+            var raw = await core.ExecuteScriptAsync(InvokeReader(args)).WaitAsync(TimeSpan.FromSeconds(2), token);
+            token.ThrowIfCancellationRequested();
+            using var doc = JsonDocument.Parse(raw);
+            var value = doc.RootElement;
+            if (value.ValueKind != JsonValueKind.Object || ReadText(value, "status") != "warm-rows" ||
+                !value.TryGetProperty("count", out var field) || !field.TryGetInt32(out var count)) return;
+            stalls = count > peak ? 0 : stalls + 1;
+            peak = Math.Max(peak, count);
+            if (peak >= WarmTarget) break;
+        }
+        Metrics.Write($"warm rows={peak}");
+    }
+
     private async Task WarmMusicTabAsync(CoreWebView2 core, CancellationToken token)
     {
         var elapsed = Stopwatch.StartNew();
@@ -1664,7 +1700,10 @@ internal sealed partial class DouyinPane : ContentControl, IDisposable
             if (result.RootElement.ValueKind != JsonValueKind.Object) return;
             switch (ReadText(result.RootElement, "status"))
             {
-                case "music-tab": Metrics.Write("warm music-tab"); return;
+                case "music-tab":
+                    Metrics.Write("warm music-tab");
+                    await WarmRowsAsync(core, token);
+                    return;
                 case "opening":
                     attempts++;
                     nextClick = elapsed.ElapsedMilliseconds + 1100;
